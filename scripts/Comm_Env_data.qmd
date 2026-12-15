@@ -1,0 +1,678 @@
+---
+title: "Characterizing environmental and phenotypic differences among sites"
+author:
+  - name: Hanna M Bensch
+    orcid: 0000-0002-8449-9843
+    email: hanna.bensch@kau.se
+date: "`r format(Sys.time(), '%Y-%m-%d')`"
+toc: true
+output: 
+    html:
+      code-fold: true
+      toc: true
+      fig_caption: yes
+execute: 
+  echo: true
+---
+
+```{r}
+#| label: load-packages
+#| include: false
+library(tidyverse)
+library(kfigr)
+library(knitr)
+library(kableExtra)
+library(ggpubr)
+library(tidyverse)
+library(patchwork)
+library(dplyr)
+library(forcats)
+library(vegan)
+library(geosphere)
+library(ecodist)
+library(magick)
+library(geosphere)
+library(emmeans)
+
+```
+
+
+
+```{r}
+knitr::opts_chunk$set(fig.pos = "H")
+```
+
+
+# Read in data
+
+```{r}
+#| label: load-data
+#| include: false
+
+load(file = "../data/LocalAdaptFineScaleData.RData")
+
+# get meta
+meta <- mesocosms %>%
+  select(SITE, LatSite, LongSite, SiteLakeorig, meantempSite) %>% unique() %>%
+  rename(Lake = SiteLakeorig) %>% left_join(env) %>%
+  mutate(ShapeType = case_when(SITE %in% c("Gapern W", "Farsjön S", "Farsjön NW") ~ "Source (both)",
+                              SITE == "Alstern E" ~ "Source (CG)",
+                              TRUE ~ "Transplant only"))
+
+```
+
+
+
+# Communiy overview Tables
+
+
+In total, `r prettyNum(sum(counts_long$count), big.mark = ",", scientific = FALSE)` individuals were counted from 15 orders (diptera split into three, Diptera + suborder Brachycera and Nematocera). The most common group was Nematocera with 8,261 observations (`r 8261/sum(counts_long$count)*100` %). `r sum(order_countsWateronly$order_count)` counts were left after filtering out terrestrial taxa, then 90% where Nematocera.
+
+
+```{r}
+#| label: tbl-WOsite
+#| tbl-cap: "Overview counts per aquatic taxa group sites as columns."
+#| echo: true
+#| code-fold: true
+#| warning: false
+
+ order_matrixWateronly %>%
+  column_to_rownames("SITE") %>%
+  t() %>%
+  as.data.frame() %>%
+  rownames_to_column("Order") %>%
+  bind_rows(
+    summarise(
+      .,
+      Order = "Total",
+      across(where(is.numeric), sum, na.rm = TRUE)
+    )
+  ) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+## Stacked bar
+
+```{r}
+#| label: fig-stackedbarorderWoSite
+#| fig-cap: "Order composition only aquatic taxa, per site, traps pooled together."
+#| code-fold: false
+#| echo: false
+
+order_cols <- c(
+  Coleoptera          = "#1b9e77",
+  Diptera             = "#d95f02",
+  `Diptera: Brachycera` = "#fc8d62",  
+  `Diptera: Nematocera` = "#e34a33",  
+  Ephemeroptera       = "#7570b3",
+  Heteroptera         = "#fb9a99",
+  Hymenoptera         = "#fdbf6f",
+  Megaloptera         = "#6a3d9a",
+  Odonata             = "#e6ab02",
+  Trichoptera         = "#80b1d3"
+)
+
+p <- order_countsWateronly %>%
+  ggplot( aes(x = SITE, y = order_count, fill = Order)) +
+  geom_col() +
+  scale_fill_manual(values = order_cols) +
+  theme_minimal() +
+  coord_flip() +
+  labs(
+    x = "Mesocosm site",
+    y = "Total individuals"
+  )
+p
+
+```
+
+## NMDS
+
+
+```{r}
+#| label: fig-OrinationEnvSTE
+#| fig-cap: "Ordination aquatic taxa Bray-curtis NMDS sites lumped together."
+#| code-fold: false
+#| echo: false
+#| message: false
+#| warning: false
+#| results: hide
+
+comm <- order_matrixWateronly %>%
+  column_to_rownames("SITE")
+
+# plots
+# NMOS
+# traps ALL data. 
+set.seed(22)
+nmds <- metaMDS(comm, distance = "bray", k = 2, trymax = 100)
+# nmds # stress 0 
+#stressplot(nmds)
+scores_df <- as.data.frame(scores(nmds)$sites)
+scores_df$SITE <- order_matrixWateronly$SITE
+scores_df <-  scores_df %>% left_join(meta) 
+
+NMDS <- scores_df %>%
+  ggplot(aes(
+    x = -NMDS1,
+    y = NMDS2,
+    col = SITE,
+    shape = ShapeType 
+  )) +
+  geom_point(size = 3) +
+
+  # all labels except AE: nudge upward
+  geom_text(
+    data = subset(scores_df, !SITE  %in% c("Alstern E", "Farsjön S")),
+    aes(label = site_abbr[SITE]),
+    nudge_y = 0.1,
+    show.legend = FALSE
+  ) +
+
+  # AE: nudge to the right
+  geom_text(
+    data = subset(scores_df, SITE %in% c("Alstern E", "Farsjön S")),
+    aes(label = site_abbr[SITE]),
+    nudge_x = 0.1,
+    show.legend = FALSE
+  ) +
+
+  scale_colour_manual(values = my_cols) +
+  xlim(-0.6, 0.5) +
+  ylim(-0.4, 0.4) +
+  xlab("NMDS1") +
+  guides(colour = "none") +
+  theme_bw() +
+  guides(shape = FALSE)
+
+NMDS
+
+```
+
+## Geographic distance
+
+So does larger distance bewteen sites correspond with larger distances in community composition? All previous plots suggests no, but lets plot the distances we have.
+
+```{r}
+#| label: fig-distanceWoSite
+#| fig-cap: "Bray-curtis distances on Order level (aquatic taxa only) between sites (traps pooled together) and geographic distances."
+#| code-fold: false
+#| echo: false
+#| message: false
+
+bray <- vegdist(comm, method = "bray")
+
+bray_long <- as.matrix(bray) %>%
+  as.data.frame() %>%
+  rownames_to_column("SITE") %>%
+  pivot_longer(
+    -SITE,
+    names_to = "SOURCE_POP",
+    values_to = "bray_distance"
+  ) 
+
+bray_long %>%
+  filter(SOURCE_POP != SITE) %>%
+  left_join(mesocosms %>% select(SOURCE_POP, SITE, Distance, LakeSiteCOMB) %>% unique()) %>%
+  filter(!is.na(Distance)) %>%
+  ggplot(aes(y = bray_distance, x = Distance, shape = LakeSiteCOMB, col = SOURCE_POP)) +
+  geom_point(size = 3) +
+scale_shape_manual(
+    values = c(
+      "Home-Away" = 17,  # triangle
+      "Away-Away" = 15   # square
+    )
+  ) +
+    scale_colour_manual(values = my_cols) +
+  xlab("Geographic distance (m)") +
+  ylab("Bray-Curtis distance source-site community data") +
+  labs(colour = "Source population") +
+  theme_bw() 
+
+```
+
+# Abiotic PCA
+
+```{r}
+#| label: fig-PCA
+#| fig-cap: "PCA of scaled abiotic variables (temperature, pH, conductivity, dissolved oxygen) measured at each mesocosm site. Points represent sites coloured by lake. PC1 and PC2 explain 75.7% and 19.5% of total variance, respectively, indicating strong multivariate differentiation among sites and partial separation among lakes."
+#| code-fold: true
+#| echo: true
+
+abiotic <- meta %>%
+  select(SITE, Lake, meantempSite, pH, Conductivity, Oxygen_mgperL)
+
+abiotic_scaled <- abiotic %>%
+  mutate(across(c(meantempSite, pH, Conductivity, Oxygen_mgperL), scale))
+
+pca_abiotic <- prcomp(
+  abiotic_scaled %>% select(-SITE, -Lake),
+  center = FALSE,
+  scale. = FALSE
+)
+
+#summary(pca_abiotic) # PC1 + PC2 explain 95.3 %
+#pca_abiotic$rotation # PC1: high oxygen + high pH versus high temperature + high conductivity, PC2: pos cal with PH, Temp, Cond + ox
+scores <- as.data.frame(pca_abiotic$x)
+scores$SITE <- abiotic$SITE
+scores$Lake <- abiotic$Lake
+
+# get shape type
+scores  <- scores %>% left_join(meta %>% select(SITE, ShapeType))
+# Percentage variance explained
+var_exp <- (pca_abiotic$sdev^2) / sum(pca_abiotic$sdev^2) * 100
+
+pc1_lab <- paste0("PC1 (", round(var_exp[1], 1), "%)")
+pc2_lab <- paste0("PC2 (", round(var_exp[2], 1), "%)")
+
+PCA <- ggplot(scores, aes(PC1, PC2, colour = SITE, shape = ShapeType)) +
+  geom_point(size = 3) +
+
+  # all labels except GE
+  geom_text(
+    data = subset(scores, SITE != "Gapern E"),
+    aes(label = site_abbr[SITE]),
+    nudge_y = 0.4,
+    show.legend = FALSE
+  ) +
+
+  # GE label moved right instead
+  geom_text(
+    data = subset(scores, SITE == "Gapern E"),
+    aes(label = site_abbr[SITE]),
+    nudge_x = 0.4,
+    show.legend = FALSE
+  ) +
+
+  scale_colour_manual(values = my_cols) +
+  labs(x = pc1_lab, y = pc2_lab) +
+  xlim(-3.5, 3) +
+  ylim(-1.75, 1.75) +
+  guides(colour = "none") +
+  theme_bw() +
+  guides(shape = FALSE)
+
+PCA
+
+```
+
+```{r}
+#| label: tbl-PCA
+#| tbl-cap: "Loadings of abiotic variables on the first two principal components."
+#| code-fold: true
+#| echo: true
+
+pca_abiotic$rotation %>% 
+  as.data.frame() %>%
+  rownames_to_column("Variable") %>%
+  select(-PC3, -PC4) %>%
+  kable(
+  digits = 3) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE
+  )
+
+```
+
+
+# Mean temperatures
+
+Did sites differ in mean daily temperatures 2025?
+
+```{r}
+#| label: fig-Meantemp
+#| fig-cap: "Mean daily temperature at mesocosm sites between 12th of June and 15th of July 2025."
+#| code-fold: true
+#| echo: true
+
+p <- meanTempday %>%
+  ggplot(aes(Date, meanTemp, colour = SITE, group = SITE)) +
+  geom_line(alpha = 0.7) +
+  geom_point(size = 2) +
+  scale_x_date(
+    date_breaks = "1 week",
+    date_labels = "%d %b"  ) +
+  ylab("Mean daily temperature (°C)") + 
+  xlab("Date") +
+  scale_colour_manual(values = my_cols) +
+  theme_bw()
+
+p
+
+```
+
+
+```{r}
+#| label: tbl-temp-anova
+#| tbl-cap: "LM effects of site and sampling date on mean daily water temperature."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+m <- lm(meanTemp ~ SITE + Date, data = meanTempday)
+
+anova_tbl <- car::Anova(m, type = 2) %>%
+  broom::tidy() %>%
+  dplyr::select(term, df, statistic, p.value)%>%
+  dplyr::rename(
+    Term = term,
+    Df = df,
+    `F-value` = statistic,
+    `P-value` = p.value
+  )
+
+anova_tbl %>%
+  filter(!Term %in% c("(Intercept)", "Residuals")) %>%
+  mutate(
+    `P-value` = case_when(
+      is.na(`P-value`) ~ "",
+      `P-value` < 0.001 ~ "< 0.001",
+      TRUE ~ sprintf("%.3f", `P-value`)
+    ),
+    `F-value` = round(`F-value`, 2)
+  ) %>%
+  kable(
+    align = c("l", "c", "c", "c"),
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE
+  )
+
+```
+
+
+```{r}
+#| label: tbl-temp-emmeans
+#| tbl-cap: "Estimated marginal means of water temperature for each site, adjusted for sampling date."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+site_means_tbl <- emmeans(m, ~ SITE) %>%
+  confint() %>%
+  as.data.frame() %>%
+  dplyr::select(SITE, emmean, SE, lower.CL, upper.CL) %>%
+  dplyr::rename(
+    Site = SITE,
+    `Adjusted mean temperature (°C)` = emmean,
+    SE = SE,
+    `Lower 95% CI` = lower.CL,
+    `Upper 95% CI` = upper.CL
+  ) %>%
+  dplyr::mutate(
+    across(where(is.numeric), ~round(.x, 2))
+  )
+
+site_means_tbl %>%
+  knitr::kable(
+   align = c("l", "c", "c", "c", "c")) %>%
+    kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE
+  )
+
+```
+
+
+```{r}
+#| label: tbl-tpairwiseTemp
+#| tbl-cap: "Pairwise comparisons of mean temperature among sites, estimate reflect the difference in temperatre between contrasts, with a positive value reflecting higher temperature in the first of the two sites, and a negative value a lower temperature."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+emm_site <- emmeans(m, ~ SITE)
+
+pairs_tbl <- pairs(emm_site, adjust = "tukey") %>%
+  broom::tidy() %>% 
+  dplyr::select(contrast, estimate, std.error, statistic, adj.p.value) 
+
+pairs_tbl %>%
+  mutate(
+    site1 = sub(" - .*", "", contrast),
+    site2 = sub(".* - ", "", contrast),
+
+    lake1 = case_when(
+      grepl("Alstern", site1) ~ "Alstern",
+      grepl("Farsjön", site1) ~ "Farsjön",
+      grepl("Gapern",  site1) ~ "Gapern"
+    ),
+
+    lake2 = case_when(
+      grepl("Alstern", site2) ~ "Alstern",
+      grepl("Farsjön", site2) ~ "Farsjön",
+      grepl("Gapern",  site2) ~ "Gapern"
+    ),
+    ContrastType = ifelse(
+      lake1 == lake2,
+      "Within lake",
+      "Between lakes"
+    ), .before = estimate
+  )%>%
+  dplyr:: select(-lake1, -lake2, -site1, -site2) %>%
+    dplyr::rename(
+    Estimate = estimate,
+    SE = std.error,
+    `t-value` = statistic,
+    `P-valueAdj` = adj.p.value) %>% 
+  mutate(
+    `P-valueAdj` = case_when(is.na(`P-valueAdj`) ~ "",
+                             `P-valueAdj` < 0.001 ~ "< 0.001",
+                             TRUE ~ sprintf("%.3f", `P-valueAdj`)),
+    `t-value` = round(`t-value`, 2)
+  ) %>%
+  arrange(ContrastType, contrast) %>%
+  kable(
+     digits = 3,
+    align = c("l", "c", "c", "c"),
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover"),
+    full_width = FALSE
+  )
+
+```
+
+# Combine Env plots
+
+```{r}
+#| label: fig-combinedplot
+#| fig-cap: "FOR FIG1- panel A-C"
+#| echo: false
+#| message: false
+#| warning: false
+#| include: false
+
+map_plot <- readRDS("../data/map.rds")
+
+leg <- get_legend(
+  map_plot +
+    theme(
+      legend.position = "top"
+    )
+)
+
+library(ggplotify)
+library(cowplot)
+
+# Read image damselfly
+#img <- image_read("figures/Pair2.jpg")
+# Convert to plot
+#img_plot <- as.ggplot(img)
+
+# dummy plotinstead
+img_plot <- ggplot() + theme_void()
+
+img_plot <- img_plot +
+  annotate("text",
+           x = -Inf, y = Inf,
+           label = "A",
+           hjust = -0.2, vjust = 1.2,
+           fontface = "bold", size = 8)
+
+map_plot <- map_plot +
+  annotate("text",
+           x = -Inf, y = Inf,
+           label = "B",
+           hjust = -0.2, vjust = 1.2,
+           fontface = "bold", size = 8) +
+  theme(legend.position = "none")
+
+
+topw  <- img_plot + map_plot   +
+  plot_layout(widths = c(0.4, 0.6))
+
+brow <- 
+    (PCA +
+      annotate(
+        "text",
+        x = -Inf, y = Inf,
+        label = "C",
+        hjust = -0.3,
+        vjust = 1.5,
+        size = 8,
+        fontface = "bold"
+      ) |
+       NMDS +
+      annotate(
+        "text",
+        x = -Inf, y = Inf,
+        label = "D",
+        hjust = -0.3,
+        vjust = 1.5,
+        size = 8,
+        fontface = "bold"
+      ) ) +
+  plot_layout(widths = c(1, 1))
+
+mainfig <- (
+  topw /
+  brow
+) +
+  plot_layout(heights = c(4.1, 3))
+
+
+combPlot <- cowplot::plot_grid(
+  leg,
+  mainfig,
+  ncol = 1,
+  rel_heights = c(0.12, 1)
+)
+
+combPlot
+
+```
+
+
+
+# Adult body size
+
+In total, `r nrow(Adultsize)` individuals were photographed for morph measures. `r nrow(Adultsize  %>% filter(SEX =="F"))` females and `r nrow(Adultsize  %>% filter(SEX =="M"))` males (`r nrow(Adultsize  %>% filter(SEX =="F" & Year =="2026"))` females 2026,  `r nrow(Adultsize  %>% filter(SEX =="M" & Year =="2026"))` males 2026; `r nrow(Adultsize  %>% filter(SEX =="F" & Year =="2025"))` females 2025,  `r nrow(Adultsize  %>% filter(SEX =="M" & Year =="2025"))` males 2025)
+
+
+```{r}
+#| label: tbl-sizeSamplesize
+#| tbl-cap: "Sample sizes head widths of males and females from each source populations."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+Adultsize  %>%
+  group_by(SITE, SEX, Year) %>%
+  summarise(N = n(), .groups = "drop") %>%
+    pivot_wider(
+    names_from = SEX,
+    values_from = N
+  ) %>%
+  kable(
+  ) %>%
+  kable_styling(full_width = FALSE)
+
+```
+
+
+```{r}
+#| label: fig-site
+#| fig-cap: "Box plots of raw data showing head widths per source population and year."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+Adultsize <- Adultsize %>%
+  mutate(Year = as.factor(Year))
+
+p <- ggplot(Adultsize, aes(SITE, Headwidth, colour = Year)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.3) +
+  scale_colour_manual(
+    values = c("2025" = "grey50",
+               "2026" = "black")) +
+  theme_bw() +
+  coord_flip() +
+  xlab("Source population") +
+  ylab("Head width (mm)")
+
+p
+
+```
+
+
+```{r}
+#| label: tbl-headwidth-site
+#| tbl-cap: "Type II ANOVA testing effects of site, sex and year on head width."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+m3 <- lm(Headwidth ~ SITE + SEX + Year, data = Adultsize )
+
+# Type II ANOVA table
+anova_tbl <- car::Anova(m3, type = 2) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Term") %>%
+  filter(Term != "(Intercept)") %>%
+  mutate(
+    across(where(is.numeric), round, 3)
+  )
+  
+
+anova_tbl <- anova_tbl %>%
+    mutate(F = `F value`,
+           p = ifelse(`Pr(>F)` < 0.001,
+                       "p < 0.001",
+                       sprintf("%.3f", `Pr(>F)`))
+  )
+
+anova_tbl %>%
+  dplyr::select(Term, "Sum Sq", Df, F, p) %>%
+kable() %>%
+  kable_styling(full_width = FALSE)
+
+```
+
+
+```{r} 
+#| label: tbl-headwidth-emm 
+#| tbl-cap: "Estimated marginal means (adjusted for sex and year). Sites sharing a letter do not differ significantly (Tukey-adjusted comparisons)." 
+#| message: false 
+#| warning: false 
+#| code-fold: true
+
+emm_site <- emmeans(m3, ~ SITE) 
+
+site_means <- multcomp::cld( emm_site, adjust = "tukey", Letters = letters ) %>% # # Requires multcompView
+  as.data.frame() %>%
+  dplyr::select(SITE, emmean, SE, lower.CL, upper.CL, .group) %>% # Use dplyr::select() to avoid namespace conflicts
+  mutate( across(c(emmean, SE, lower.CL, upper.CL), round, 3), .group = trimws(.group) )
+
+site_means %>%
+  kable(col.names = c( "Site", "Mean", "SE", "Lower 95% CI", "Upper 95% CI", "Group" )) %>%
+  kable_styling(full_width = FALSE)
+
+```
+
+

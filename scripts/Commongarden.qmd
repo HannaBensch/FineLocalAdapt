@@ -1,0 +1,1381 @@
+---
+title: "2026 common garden experiment"
+author:
+  - name: Hanna M Bensch
+    orcid: 0000-0002-8449-9843
+    email: hanna.bensch@kau.se
+date: "`r format(Sys.time(), '%Y-%m-%d')`"
+toc: true
+output: 
+    html:
+      toc: true
+      fig_caption: yes
+execute: 
+  echo: true
+  code-fold: true
+---
+
+```{r}
+#| label: load-packages
+#| include: false
+
+library(tidyverse)
+library(kfigr)
+library(knitr)
+library(readxl)
+library(kableExtra)
+library(lme4)
+library(lmerTest)
+library(coxme)
+library(survival)
+library(car)
+library(emmeans)
+library(viridisLite)
+library(patchwork)
+
+```
+
+```{r}
+#| label: load-data
+#| include: false
+
+load(file = "../data/LocalAdaptFineScaleData.RData")
+
+# filter to only hatching exp clutches
+CopIDsEggs <- CopIDsEggs %>%
+  filter(!is.na(Nlow)) %>%
+  droplevels()
+
+str(CopIDsEggs)
+str(Larv)
+str(larvclean)
+
+# filter our COPID 159 -  an outlier strange in all 3 treatments with low and late hatch success
+larvclean <- larvclean %>% filter(COP_ID != "159") %>% droplevels()
+CopIDsEggs <-  CopIDsEggs %>% filter(COP_ID != "159") %>% droplevels()
+Larv <- Larv %>% filter(COP_ID != "159") %>% droplevels()
+LarvSize <- LarvSize %>% filter(COP_ID != "159") %>% droplevels()
+larvclean <- larvclean %>% filter(COP_ID != "159") %>% droplevels()
+#levels(larvclean$SITE)
+
+```
+
+# Common garden experiment
+
+## Clutch size
+
+
+```{r}
+#| label: tbl-clutchsiezes
+#| tbl-cap: "Overview clutch sizes used for hatching experiment per site."
+#| warning: false
+#| code-fold: true
+
+CopIDsEggs %>%
+  group_by(SITE) %>%
+  summarise(Min = min(EGG_COUNT),
+            Mean = mean(EGG_COUNT),
+            Max = max(EGG_COUNT),
+            N = n()) %>%
+  mutate(Mean = as.integer(round(Mean))) %>%
+  kable() %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover")
+  )
+
+# test diff
+m <- lm(EGG_COUNT ~ SITE, data = CopIDsEggs)
+t <- anova(m)
+
+```
+
+Clutch sizes used for hatching experiment did not differ among sites (ANOVA: F`r t$Df[1]`,`r t$Df[2]` = `r round(t$"F value"[1], 2)`, P = `r format.pval(t$"Pr(>F)"[1], digits = 3)`). Mean clutch size was `r mean(CopIDsEggs$EGG_COUNT)` (range: `r min(CopIDsEggs$EGG_COUNT)` to `r max(CopIDsEggs$EGG_COUNT)`).
+
+## Total hatching succes
+
+The mean hatching success per clutch overall was `r round(mean(larvclean$Perc), 3)*100` % (SD = `r round(sd(larvclean$Perc), 3)*100`).
+
+```{r}
+#| label: tbl-hatchtotalANOVA
+#| tbl-cap: "ANOVA table total hatching success."
+#| warning: false
+#| code-fold: true
+
+# make sure ordered correct
+larvclean$Treatment <- factor(larvclean$Treatment,  levels = c("Low", "Medium", "High"))
+
+# binom model 
+m <- glmer(
+  cbind(Nhatched, NeggsTreat - Nhatched) ~
+    SITE * Treatment +
+    #scale(Eggtotal) + # NS
+    (1 | COP_ID),
+  family = binomial,
+  data = larvclean
+)
+
+#shapiro.test(residuals(m)) #NS
+#car::leveneTest(EGG_COUNT ~ SITE, data = CopIDsEggs) # NS
+#plot(m) # okish
+
+tab_anova <- car::Anova(
+  m,
+  type = 3
+) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Effect") %>%
+  mutate(
+    across(where(is.numeric), ~round(.x, 2)),
+    `Pr(>Chisq)` = ifelse(
+      `Pr(>Chisq)` < 0.001,
+      "<0.001",
+      sprintf("%.3f", `Pr(>Chisq)`)
+    )
+  )
+
+#drop1(m, test = "Chisq")
+tab_anova %>%
+  kbl(
+    col.names = c("Effect", "χ²", "df", "P"),
+    align = c("l", "r", "r", "r")
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover")
+  )
+
+```
+
+
+```{r}
+#| label: fig-hatchtotaleff
+#| fig-cap: "Figure 1. Estimated hatching success (mean ± 95% confidence interval) for each site and temperature treatment combination from the binomial mixed-effects model. Semi-transparent points show the observed hatching proportion for individual clutches."
+#| warning: false
+#| code-fold: true
+
+larvclean <- larvclean %>% mutate(PercHatch = Nhatched / NeggsTreat)
+
+# get n 
+n_df <- larvclean %>%
+  select(SITE, Treatment, COP_ID) %>%
+  unique() %>%
+  group_by(SITE, Treatment) %>%
+  summarise(N = n(), .groups = "drop") %>%
+  mutate(y = paste(SITE, Treatment),
+         lab = paste0("N = ", N))
+
+# est pred hatch prob
+emm <- emmeans(
+  m,
+  ~ SITE * Treatment,
+  type = "response"
+)
+
+emm_df <- as.data.frame(emm)
+
+
+site_order <- unique(emm_df$SITE)
+
+levs <- expand.grid(
+  SITE = site_order,
+  Treatment = c("Low", "Medium", "High")
+) %>%
+  transform(y = paste(SITE, Treatment)) %>%
+  pull(y)
+
+emm_df <- emm_df %>%
+  mutate(
+    y = factor(paste(SITE, Treatment), levels = levs)
+  )
+
+larvclean <- larvclean %>%
+  mutate(
+    y = factor(paste(SITE, Treatment), levels = levs)
+  )
+
+
+# plot
+p1 <- emm_df %>% 
+  ggplot(aes(prob, y)) +
+  geom_point(size = 3) +
+  geom_errorbarh(
+    aes(xmin = asymp.LCL, xmax = asymp.UCL),
+    height = 0.2
+  ) +
+  geom_point(
+    data = larvclean,
+    aes(
+      x = Nhatched / NeggsTreat,
+      y = y,
+      colour = IncubatorMal == "Yes"
+    ),
+    inherit.aes = FALSE,
+    alpha = 0.3,
+    position = position_jitter(height = 0.1)
+  ) +
+  scale_colour_manual(
+  values = c("FALSE" = "grey70",
+             "TRUE" = "red"),
+  labels = c("No", "Yes"),
+  name = "Incubator malfunction"
+) +
+  labs(
+    x = "Hatching success (%)",
+    y = "Site × temperature treatment"
+  ) +
+  scale_x_continuous(
+  labels = scales::percent,
+  limits = c(0, 1)) + 
+  theme(
+  plot.margin = margin(r = 50)) +
+  theme_classic()
+
+p1
+```
+
+
+### Mean temp field
+
+Replace site(souce pop) to meantemp in the field 2025 to test if clutches from warmer sites did better at higher temperatures.
+
+
+```{r}
+#| label: tbl-hatchtotalANOVATEMP
+#| tbl-cap: "ANOVA III table total hatching success Treatment * meantempSite."
+#| warning: false
+#| code-fold: true
+
+# get mean temp
+larvclean <- larvclean  %>%
+  left_join(mesocosms %>% select(SITE, meantempSite) %>% unique())
+
+# binom model 
+m <- glmer(
+  cbind(Nhatched, NeggsTreat - Nhatched) ~
+    Treatment * meantempSite +
+    #scale(Eggtotal) + # NS
+    (1 | COP_ID),
+  family = binomial,
+  data = larvclean
+)
+
+#shapiro.test(residuals(m)) #NS
+#car::leveneTest(EGG_COUNT ~ SITE, data = CopIDsEggs) # NS
+#plot(m) # okish
+
+tab_anova <- car::Anova(
+  m,
+  type = 3
+) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Effect") %>%
+  mutate(
+    across(where(is.numeric), ~round(.x, 2)),
+    `Pr(>Chisq)` = ifelse(
+      `Pr(>Chisq)` < 0.001,
+      "<0.001",
+      sprintf("%.3f", `Pr(>Chisq)`)
+    )
+  )
+
+#drop1(m, test = "Chisq") # p = 0.06
+tab_anova %>%
+  kbl(
+    col.names = c("Effect", "χ²", "df", "P"),
+    align = c("l", "r", "r", "r")
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover")
+  )
+
+```
+
+
+
+Interaction Treatment * meantempSite non-significant (@tbl-hatchtotalANOVATEMP), exlude interaction  (@tbl-hatchtotalANOVATEMP2). 
+
+
+```{r}
+#| label: tbl-hatchtotalANOVATEMP2
+#| tbl-cap: "ANOVA II table total hatching success Treatment + meantempSite."
+#| warning: false
+#| code-fold: true
+
+# binom model 
+m <- glmer(
+  cbind(Nhatched, NeggsTreat - Nhatched) ~
+    Treatment + meantempSite +
+    #scale(Eggtotal) + # NS
+    (1 | COP_ID),
+  family = binomial,
+  data = larvclean
+)
+
+#shapiro.test(residuals(m)) #NS
+#shapiro.test(residuals(m)) #NS
+#plot(m) # okish
+
+tab_anova <- car::Anova(
+  m,
+  type = 2
+) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Effect") %>%
+  mutate(
+    across(where(is.numeric), ~round(.x, 2)),
+    `Pr(>Chisq)` = ifelse(
+      `Pr(>Chisq)` < 0.001,
+      "<0.001",
+      sprintf("%.3f", `Pr(>Chisq)`)
+    )
+  )
+
+tab_anova %>%
+  kbl(
+    col.names = c("Effect", "χ²", "df", "P"),
+    align = c("l", "r", "r", "r")
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover")
+  )
+
+```
+
+
+```{r}
+#| label: tbl-hatchtotalANOVA2
+#| tbl-cap: "ANOVA table total hatching, removing incubator-malfunction."
+#| warning: false
+#| code-fold: true
+
+# binom model 
+m <- glmer(
+  cbind(Nhatched, NeggsTreat - Nhatched) ~
+    SITE * Treatment +
+    scale(Eggtotal) +
+    (1 | COP_ID),
+  family = binomial,
+  data = larvclean %>% filter(IncubatorMal =="No")
+)
+
+m2 <- glmer(
+  cbind(Nhatched, NeggsTreat - Nhatched) ~
+    SITE + Treatment +
+    scale(Eggtotal) +
+    (1 | COP_ID),
+  family = binomial,
+  data = larvclean %>% filter(IncubatorMal =="No")
+)
+
+tab_anova <- car::Anova(
+  m,
+  type = 3
+) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("Effect") %>%
+  mutate(
+    across(where(is.numeric), ~round(.x, 2)),
+    `Pr(>Chisq)` = ifelse(
+      `Pr(>Chisq)` < 0.001,
+      "<0.001",
+      sprintf("%.3f", `Pr(>Chisq)`)
+    )
+  )
+
+tab_anova %>%
+  kbl(
+    col.names = c("Effect", "χ²", "df", "P"),
+    align = c("l", "r", "r", "r")
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    bootstrap_options = c("striped", "hover")
+  )
+
+t <- anova(m, m2, test = "Chisq")
+
+```
+
+```{r}
+#| label: fig-hatchtotaleff3
+#| fig-cap: "Figure 2. Estimated hatching success (mean ± 95% confidence interval) for each source site at high temperature treatments. Semi-transparent points show the observed hatching proportion for individual clutches."
+#| warning: false
+#| code-fold: true
+
+# plot
+p2b <- larvclean %>%
+  filter(Treatment == "High") %>%
+  ggplot(aes(SITE, Nhatched / NeggsTreat, col =SITE )) +
+  geom_boxplot(outliers = FALSE) +
+  geom_point(
+    alpha = 0.3,
+    position = position_jitter(width = 0.1)
+  ) +
+  labs(
+    y = "Hatching success (%)",
+    x = ""
+  ) +
+  scale_y_continuous(
+    labels = scales::percent,
+    limits = c(0, 1.2),
+    breaks = seq(0, 1, 0.2)   # only 0%,20%,...,100%
+  ) +
+  theme(
+    plot.margin = margin(r = 50)
+  ) +
+  scale_colour_manual(values = my_cols) +
+  theme_bw() 
+p2b
+
+```
+
+## Hatching curves
+
+```{r}
+#| label: fig-Egghatching
+#| fig-cap: "Percentage hatching and days."
+#| message: false
+#| warning: false
+#| code-fold: true
+larvT <- larvclean %>%
+  select(COP_ID, Treatment, NeggsTreat, Eggtotal, DATE_EGGS_FOUND, FirstEggDate)
+
+dat <- larvT %>%
+  left_join(
+    Larv %>%
+      select(COP_ID, Treatment, DATEhatch, Discarded) %>%
+      filter(is.na(Discarded)) %>%
+      unique()  ) %>%
+  left_join(
+    Larv %>%
+      select(COP_ID, Treatment, DATEhatch, Nhatched)
+  ) %>%
+  group_by(COP_ID, Treatment) %>%
+  arrange(DATEhatch, .by_group = TRUE) %>%
+  mutate(NhatchedT = cumsum(Nhatched)) %>%
+  ungroup() %>%
+  mutate(
+    PercHatched = NhatchedT / NeggsTreat,
+    NDays = as.numeric(difftime(DATEhatch, DATE_EGGS_FOUND, units = "days"))
+  ) %>%
+  mutate(
+    Treatment = factor(
+      Treatment,
+      levels = c("Low", "Medium", "High")) ) %>%
+  left_join(CopIDsEggs %>% select(COP_ID, SITE) %>% unique())
+
+p <- ggplot(
+  dat,
+  aes(
+    x = NDays,
+    y = PercHatched,
+    group = interaction(COP_ID, Treatment),
+    colour = Treatment  )
+) +
+  xlab("N days since clutch split and moved to temp experiment") +
+  ylab("Percentage hatched") + 
+  geom_point(alpha = 0.5) +
+  geom_line(alpha = 0.5) +
+  scale_y_continuous(labels = scales::percent) +
+scale_colour_manual(
+  values = c(
+    Low = "#A6CEE3",
+    Medium = "#7B68EE",
+    High = "#D73027"
+  ),
+  breaks = c("Low", "Medium", "High"),
+  labels = c("Low", "Medium", "High")
+) +
+  facet_wrap(~SITE)
+
+p
+```
+
+## Cox model
+
+```{r}
+#| label: egg-perRow
+#| include: false
+#| code-fold: true
+
+# expand hatched eggs
+eggs_hatched <- Larv %>%
+  left_join(larvclean %>% select(COP_ID, Treatment, DATE_EGGS_FOUND, SITE)) %>%
+  mutate(Day = as.numeric(difftime(DATEhatch, DATE_EGGS_FOUND, units = "days"))) %>%
+  filter(Nhatched > 0) %>%
+  uncount(Nhatched) %>%
+  mutate(
+    Hatched = 1,
+    HatchDay = Day
+  ) %>%
+  select(
+    COP_ID,
+    SITE,
+    Treatment,
+    HatchDay,
+    Hatched
+  )
+#eggs_hatched
+
+# How many eggs never hatched
+censored <- larvclean %>%
+  mutate(Day = as.numeric(difftime(LASThatchday, DATE_EGGS_FOUND, units = "days"))) %>%
+   mutate(
+    NotHatched = NeggsTreat - Nhatched
+  ) %>%
+  filter(NotHatched > 0) %>%
+  uncount(NotHatched) %>% # create 1 row per egg not 
+  mutate(
+    HatchDay = Day,
+    Hatched = 0
+  ) %>%
+  select(
+    COP_ID,
+    SITE,
+    Treatment,
+    HatchDay,
+    Hatched
+  )
+
+
+# combine
+egg_surv <- bind_rows(
+  eggs_hatched,
+  censored
+)
+
+# fix 
+egg_surv <- egg_surv %>%
+  mutate(
+    SITE = droplevels(SITE),
+    Treatment = droplevels(factor(Treatment)),
+    COP_ID = droplevels(COP_ID)
+  )
+
+# egg_surv # one row per egg if it hatched or not
+# egg_surv %>% filter(Hatched == 0) # 787 eggs did not hatched?
+# larvclean %>% summarise(SUM = sum(NlarvLEFT)) # 787 - looks correct!
+# egg_surv %>% filter(Hatched == 1) # 7222 eggs hatched?
+# larvclean %>% summarise(SUM = sum(Nhatched)) # 7222 - looks correct!
+
+# filter incubator mal
+egg_surv2 <- egg_surv %>% anti_join(larvclean %>% select(COP_ID, Treatment, IncubatorMal) %>% filter(IncubatorMal =="Yes"))
+larvclean2 <- larvclean %>% select(COP_ID, Treatment, IncubatorMal) %>% filter(IncubatorMal =="No")
+
+```
+
+
+```{r}
+#| label: tbl-coxmeINT
+#| tbl-cap: "Head() egg_surv data used for coxme(), one row per egg. 1 = hatched, unhatched eggs (0) are censored end."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+# mixed-effects Cox model Interaction SITE*TREATMENT
+m_cox <- coxme(
+  Surv(HatchDay, Hatched) ~
+    SITE * Treatment +
+    (1|COP_ID), # Different clutches have different baseline hatch tendencies
+  data = egg_surv
+) # warning: "coefficient may be infinite": Temp treatments almost entirely separated
+
+m_add <- coxme(
+  Surv(HatchDay, Hatched) ~
+    SITE + Treatment +
+    (1|COP_ID),
+  data = egg_surv
+)
+t <- anova(m_add, m_cox)
+
+```
+
+Survival curves at different temperature treatment differed among populations (Treatment*SITE, χ² = `r round(t$Chisq[2], 2)`, df = `r t$Df[2]`, P = `r format.pval(t[["P(>|Chi|)"]][2], digits = 3)`)! 
+
+
+## Timeing/Synchrony Lmer
+
+Explore how/if time to reach 10, 50 and 90 % of hatching differs with SITE*TEMP
+
+
+```{r}
+#| label: calcT
+#| message: false
+#| warning: false
+#| code-fold: true
+
+# calc tx per copid and treatment
+tx <- egg_surv %>%
+  filter(Hatched == 1) %>%
+  group_by(COP_ID, SITE, Treatment) %>%
+  summarise(
+    T10 = quantile(HatchDay, 0.10),
+    T50 = quantile(HatchDay, 0.50),
+    T90 = quantile(HatchDay, 0.90),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Duration = T90 - T10
+  )
+
+#summary(tx)
+
+# tx %>%
+#   group_by(SITE, Treatment) %>%
+#   summarise(
+#     n = n(),
+#     T50_mean = mean(T50),
+#     T50_sd = sd(T50),
+#     .groups = "drop"
+#   ) %>%
+#   arrange(Treatment, T50_mean)
+
+```
+#### t50
+
+
+```{r}
+#| label: tbl-50lmer
+#| tbl-cap: "Linear mixed model of T50 (days to 50% hatching)."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+mod_T50int <- lmer(
+  T50 ~ SITE * Treatment +
+    (1|COP_ID),
+  data = tx
+)
+
+mod_T50nint <- lmer(
+  T50 ~ SITE + Treatment +
+    (1|COP_ID),
+  data = tx
+)
+
+t <- anova(mod_T50int, mod_T50nint) # int NS
+t <- t$`Pr(>Chisq)`[2]
+
+# nice table
+s <- summary(mod_T50int)
+
+tab <- as.data.frame(s$coefficients) %>%
+  rownames_to_column("Effect") %>%
+  filter(Effect != "(Intercept)") %>%
+  mutate(
+    Effect = dplyr::recode(
+      Effect,
+      "SITEFarsjön NW" = "Site: Farsjön NW",
+      "SITEFarsjön S" = "Site: Farsjön S",
+      "SITEGapern W" = "Site: Gapern W",
+      "TreatmentLow" = "Temperature: Low",
+      "TreatmentMedium" = "Temperature: Medium",
+      "SITEFarsjön NW:TreatmentLow" = "Farsjön NW × Low",
+      "SITEFarsjön S:TreatmentLow" = "Farsjön S × Low",
+      "SITEGapern W:TreatmentLow" = "Gapern W × Low",
+      "SITEFarsjön NW:TreatmentMedium" = "Farsjön NW × Medium",
+      "SITEFarsjön S:TreatmentMedium" = "Farsjön S × Medium",
+      "SITEGapern W:TreatmentMedium" = "Gapern W × Medium"
+    ),
+    Estimate = round(Estimate, 2),
+    `Std. Error` = round(`Std. Error`, 2),
+    `t value` = round(`t value`, 2),
+    `Pr(>|t|)` = format.pval(`Pr(>|t|)`, digits = 3)
+  )
+
+tab %>%
+    mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kbl(col.names = c(
+      "Effect",
+      "Estimate",
+      "SE",
+      "df",
+      "t",
+      "P"
+    ),
+    align = c("l", "r", "r", "r", "r", "r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+
+Interaction SITE*Treatment non-significant (p = `r t`, @tbl-50anova). 
+
+
+```{r}
+#| label: tbl-50anova
+#| tbl-cap: "Type III ANOVA for T50 (days to 50% hatching)."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+tab_T50 <- as.data.frame(anova(mod_T50int)) %>%
+  rownames_to_column("Effect") %>%
+  mutate(
+    `Num DF` = NumDF,
+    `Den DF` = DenDF,
+    `F` = round(`F value`, 2),
+    `P` = format.pval(`Pr(>F)`, digits = 3)
+  ) %>%
+  select(
+    Effect,
+    `Num DF`,
+    `Den DF`,
+    F,
+    P
+  )
+
+tab_T50 %>%
+  kbl(
+    align = c("l","r","r","r","r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+#### t10
+
+```{r}
+#| label: tbl-t10lmer
+#| tbl-cap: "Linear mixed model of T10 (days to 10% hatching)."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+mod_T10int <- lmer(
+  T10 ~ SITE * Treatment +
+    (1|COP_ID),
+  data = tx)
+
+#anova(mod_T10int)
+#summary(mod_T10int)
+
+mod_T10nint <- lmer(
+  T10 ~ SITE + Treatment +
+    (1|COP_ID),
+  data = tx
+)
+
+#anova(mod_T10nint)
+#summary(mod_T10nint)
+
+t <- anova(mod_T10int, mod_T10nint) # int NS
+t <- t$`Pr(>Chisq)`[2]
+
+# nice table
+s <- summary(mod_T10int)
+
+tab <- as.data.frame(s$coefficients) %>%
+  rownames_to_column("Effect") %>%
+  filter(Effect != "(Intercept)") %>%
+  mutate(
+    Effect = dplyr::recode(
+      Effect,
+      "SITEFarsjön NW" = "Site: Farsjön NW",
+      "SITEFarsjön S" = "Site: Farsjön S",
+      "SITEGapern W" = "Site: Gapern W",
+      "TreatmentLow" = "Temperature: Low",
+      "TreatmentMedium" = "Temperature: Medium",
+      "SITEFarsjön NW:TreatmentLow" = "Farsjön NW × Low",
+      "SITEFarsjön S:TreatmentLow" = "Farsjön S × Low",
+      "SITEGapern W:TreatmentLow" = "Gapern W × Low",
+      "SITEFarsjön NW:TreatmentMedium" = "Farsjön NW × Medium",
+      "SITEFarsjön S:TreatmentMedium" = "Farsjön S × Medium",
+      "SITEGapern W:TreatmentMedium" = "Gapern W × Medium"
+    ),
+    Estimate = round(Estimate, 2),
+    `Std. Error` = round(`Std. Error`, 2),
+    `t value` = round(`t value`, 2),
+    `Pr(>|t|)` = format.pval(`Pr(>|t|)`, digits = 3)
+  )
+
+tab %>%
+  kbl(col.names = c(
+      "Effect",
+      "Estimate",
+      "SE",
+      "df",
+      "t",
+      "P"
+    ),
+    align = c("l", "r", "r", "r", "r", "r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+The interaction is non-significant (p = `r t`, @tbl-10anova).
+
+
+```{r}
+#| label: tbl-10anova
+#| tbl-cap: "Type III ANOVA for T10 (days to 10% hatching)."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+tab_T10 <- as.data.frame(anova(mod_T10nint)) %>%
+  rownames_to_column("Effect") %>%
+  mutate(
+    `Num DF` = NumDF,
+    `Den DF` = DenDF,
+    `F` = round(`F value`, 2),
+    `P` = format.pval(`Pr(>F)`, digits = 3)
+  ) %>%
+  select(
+    Effect,
+    `Num DF`,
+    `Den DF`,
+    F,
+    P
+  )
+
+tab_T10 %>%
+  kbl(
+    align = c("l","r","r","r","r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+#### t90
+
+```{r}
+#| label: tbl-t90lmer
+#| tbl-cap: "Linear mixed model of T90 (days to 90% hatching)."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+mod_T90int <- lmer(
+  T90 ~ SITE * Treatment +
+    (1|COP_ID),
+  data = tx)
+
+#anova(mod_T90int)
+#summary(mod_T90int)
+
+mod_T90nint <- lmer(
+  T90 ~ SITE + Treatment +
+    (1|COP_ID),
+  data = tx)
+
+t <- anova(mod_T90int, mod_T90nint) # int NS
+t <- t$`Pr(>Chisq)`[2]
+
+# nice table
+s <- summary(mod_T90int)
+
+tab <- as.data.frame(s$coefficients) %>%
+  rownames_to_column("Effect") %>%
+  filter(Effect != "(Intercept)") %>%
+  mutate(
+    Effect = dplyr::recode(
+      Effect,
+      "SITEFarsjön NW" = "Site: Farsjön NW",
+      "SITEFarsjön S" = "Site: Farsjön S",
+      "SITEGapern W" = "Site: Gapern W",
+      "TreatmentLow" = "Temperature: Low",
+      "TreatmentMedium" = "Temperature: Medium",
+      "SITEFarsjön NW:TreatmentLow" = "Farsjön NW × Low",
+      "SITEFarsjön S:TreatmentLow" = "Farsjön S × Low",
+      "SITEGapern W:TreatmentLow" = "Gapern W × Low",
+      "SITEFarsjön NW:TreatmentMedium" = "Farsjön NW × Medium",
+      "SITEFarsjön S:TreatmentMedium" = "Farsjön S × Medium",
+      "SITEGapern W:TreatmentMedium" = "Gapern W × Medium"
+    ),
+    Estimate = round(Estimate, 2),
+    `Std. Error` = round(`Std. Error`, 2),
+    `t value` = round(`t value`, 2),
+    `Pr(>|t|)` = format.pval(`Pr(>|t|)`, digits = 3)
+  )
+
+tab %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kbl(col.names = c(
+      "Effect",
+      "Estimate",
+      "SE",
+      "df",
+      "t",
+      "P"
+    ),
+    #digits = 2,
+    align = c("l", "r", "r", "r", "r", "r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+The interaction is non-significant (p = `r t`, @tbl-90anova).
+
+
+```{r}
+#| label: tbl-90anova
+#| tbl-cap: "Type III ANOVA for T90 (days to 90% hatching)."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+tab_T90 <- as.data.frame(anova(mod_T90int)) %>%
+  rownames_to_column("Effect") %>%
+  mutate(
+    `Num DF` = NumDF,
+    `Den DF` = DenDF,
+    `F` = round(`F value`, 2),
+    `P` = format.pval(`Pr(>F)`, digits = 3)
+  ) %>%
+  select(
+    Effect,
+    `Num DF`,
+    `Den DF`,
+    F,
+    P
+  )
+
+tab_T90 %>%
+  kbl(
+    align = c("l","r","r","r","r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+### Synchrony
+
+
+Hatching synchrony (T90-T10).
+
+
+```{r}
+#| label: tbl-tDurlmer
+#| tbl-cap: "Linear mixed model of hatching synchrony."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+mod_Durationint <- lmer(
+  Duration ~ SITE * Treatment +
+    (1|COP_ID),
+  data = tx)
+
+#anova(mod_Durationint)
+#summary(mod_Durationint)
+
+mod_Durationnint <- lmer(
+  Duration ~ SITE + Treatment +
+    (1|COP_ID),
+  data = tx)
+
+#anova(mod_Durationnint)
+#summary(mod_Durationnint)
+
+t <- anova(mod_Durationnint, mod_Durationint) # int NS
+t <- t$`Pr(>Chisq)`[2]
+
+#anova(mod_Durationint)
+#summary(mod_Durationint)
+#emmeans(mod_Durationint, ~ SITE | Treatment)
+
+# nice table
+s <- summary(mod_Durationint)
+
+tab <- as.data.frame(s$coefficients) %>%
+  rownames_to_column("Effect") %>%
+  filter(Effect != "(Intercept)") %>%
+  mutate(
+    Effect = dplyr::recode(
+      Effect,
+      "SITEFarsjön NW" = "Site: Farsjön NW",
+      "SITEFarsjön S" = "Site: Farsjön S",
+      "SITEGapern W" = "Site: Gapern W",
+      "TreatmentLow" = "Temperature: Low",
+      "TreatmentMedium" = "Temperature: Medium",
+      "SITEFarsjön NW:TreatmentLow" = "Farsjön NW × Low",
+      "SITEFarsjön S:TreatmentLow" = "Farsjön S × Low",
+      "SITEGapern W:TreatmentLow" = "Gapern W × Low",
+      "SITEFarsjön NW:TreatmentMedium" = "Farsjön NW × Medium",
+      "SITEFarsjön S:TreatmentMedium" = "Farsjön S × Medium",
+      "SITEGapern W:TreatmentMedium" = "Gapern W × Medium"
+    ),
+    Estimate = round(Estimate, 2),
+    `Std. Error` = round(`Std. Error`, 2),
+    `t value` = round(`t value`, 2),
+    `Pr(>|t|)` = format.pval(`Pr(>|t|)`, digits = 3)
+  )
+
+tab %>%
+    mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kbl(col.names = c(
+      "Effect",
+      "Estimate",
+      "SE",
+      "df",
+      "t",
+      "P"
+    ),
+    align = c("l", "r", "r", "r", "r", "r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+The interaction is non-significant (p = `r t`, @tbl-Duranova), but on the edge.
+
+
+```{r}
+#| label: tbl-Duranova
+#| tbl-cap: "Type III ANOVA for hatching synchrony."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+tab_dur <- as.data.frame(anova(mod_Durationint)) %>%
+  rownames_to_column("Effect") %>%
+  mutate(
+    `Num DF` = NumDF,
+    `Den DF` = DenDF,
+    `F` = round(`F value`, 2),
+    `P` = format.pval(`Pr(>F)`, digits = 3)
+  ) %>%
+  select(
+    Effect,
+    `Num DF`,
+    `Den DF`,
+    F,
+    P)
+
+tab_dur %>%
+  kbl(
+    align = c("l","r","r","r","r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+
+
+```{r}
+#| label: tbl-tDurlmerFix
+#| tbl-cap: "Linear model of hatching synchrony no interaction."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+# nice table
+s <- summary(mod_Durationnint)
+
+tab <- as.data.frame(s$coefficients) %>%
+  rownames_to_column("Effect") %>%
+  filter(Effect != "(Intercept)") %>%
+  mutate(
+    Effect = dplyr::recode(
+      Effect,
+      "SITEFarsjön NW" = "Site: Farsjön NW",
+      "SITEFarsjön S" = "Site: Farsjön S",
+      "SITEGapern W" = "Site: Gapern W",
+      "TreatmentLow" = "Temperature: Low",
+      "TreatmentMedium" = "Temperature: Medium"
+    ),
+    Estimate = round(Estimate, 2),
+    `Std. Error` = round(`Std. Error`, 2),
+    `t value` = round(`t value`, 2),
+    `Pr(>|t|)` = format.pval(`Pr(>|t|)`, digits = 3)
+  )
+
+tab %>%
+    mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kbl(col.names = c(
+      "Effect",
+      "Estimate",
+      "SE",
+      "df",
+      "t",
+      "P"
+    ),
+    align = c("l", "r", "r", "r", "r", "r")
+  ) %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) 
+
+```
+
+Synchrony longer in low > medium > high.
+
+
+
+## Larvae hacthing size
+
+## Treatment*Source plots
+
+```{r}
+#| label: fig-size
+#| fig-cap: "Pulchellum larvae size (mm) by treatment and sourcre population (regardless if in beh exp or not), mean size of hatchlings from same clutch and day."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+LarvSize %>%
+  mutate(
+    SITETREAT = factor(paste(SITE, Treatment), levels = levs)
+  ) %>% 
+  group_by(COP_ID, Treatment, SITE, SITETREAT) %>%
+  summarise(SizeMean = mean(Length_mm),
+            Nlarv = n(), .groups = "drop") %>%
+  ggplot(aes(x = SITETREAT, y = SizeMean, col = Treatment)) +
+  geom_boxplot(aes(
+                   outlier.shape = NA), alpha = 0.5) +
+  geom_point() +
+  ylab("Mean larvae head with (mm) hatchlings") +
+scale_colour_manual(
+  breaks = c("Low", "Medium", "High"),
+  values = c(
+    Low = "#A6CEE3",
+    Medium = "#7B68EE",
+    High = "#D73027"
+  )
+) +
+  ylab("") +
+  coord_flip()
+
+```
+
+## Within-clutch
+
+
+```{r}
+#| label: fig-size2COPID
+#| fig-cap: "C pulchellum larvae size mean per treatment and female, lines between clucthes from same female in different temp."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+LarvSize  %>%
+  group_by(COP_ID, Treatment, SITE) %>%
+  summarise(SizeMean = mean(Length_mm),
+            Nlarv = n(), 
+            .groups = "drop") %>%
+  ggplot(aes(x = Treatment, y = SizeMean, col = Treatment, group = COP_ID)) +
+  geom_point() +
+  geom_line(alpha = 0.4, color = "grey50") +
+  ylab("Mean larvae head with (mm) hatchlings female & treatment") +
+    scale_colour_manual(
+  values = c(
+    Low = "#A6CEE3",
+    Medium = "#7B68EE",
+    High = "#D73027"
+  )) +
+  facet_wrap(~SITE, ncol = 2)
+
+```
+
+
+### SITE * Treatment
+```{r}
+#| label: test
+#| message: false
+#| warning: false
+#| code-fold: true
+
+dat <- LarvSize %>%
+  group_by(COP_ID, Treatment, SITE) %>%
+  summarise(
+    SizeMean = mean(Length_mm),
+    Nlarv = n(),
+    .groups = "drop"
+  ) 
+
+# get mean temp field 2025
+dat <- dat %>%
+  left_join(mesocosms %>% select(SITE, meantempSite) %>% unique())
+#dim(dat) # 168 clutches
+
+m <- lmer(SizeMean ~ SITE * Treatment + (1| COP_ID),
+          weights = Nlarv, # including or not does not alter results, but keep in because we do like to have more weights on clutches with higher precision
+          data = dat)
+#plot(m)
+#qqnorm(resid(m)); qqline(resid(m)) # look OK
+#car::Anova(m, type= 3) # NS
+
+m1 <- lmer(SizeMean ~ SITE + Treatment + (1| COP_ID), 
+           weights = Nlarv,
+           data = dat)
+# shapiro.test(resid(m1)) # ns
+
+temp <- anova(m1) # Both SITE And Treatment sign but
+#temp <- as.data.frame(anova(m1))
+#temp$Term <- rownames(temp)
+
+# pairwise comp
+library(emmeans)
+emm_treat <- pairs(emmeans(m1, ~ Treatment), adjust = "tukey")
+emm_site  <- pairs(emmeans(m1, ~ SITE), adjust = "tukey")
+emm_site_df <- as.data.frame(emm_site)
+emm_treat_df <- as.data.frame(emm_treat)
+
+#compare
+#emmeans(m1, ~ SITE) # biggest diff Gapern W & Farsjön S, 0.351 - 0.342 = 0.009, 0.009 / 0.342 × 100 = 2.6% 
+#emmeans(m1, ~ Treatment) # biggest diff low medium 0.349 - 0.344 = 0.005, 0.005 / 0.344 = 0.01453488, 0.01453488 × 100 = 1.5% 
+
+```
+
+
+Larval size differed among sites (F = `r round(temp["SITE","F value"], 2)`, p < 0.001).
+
+- Post hoc Tukey tests showed that larvae from Alstern E were larger than those from Farsjön S (difference = `r round(as.numeric(emm_site_df$estimate[emm_site_df$contrast == "Alstern E - Farsjön S"]), 5)` ± `r round(as.numeric(emm_site_df$SE[emm_site_df$contrast == "Alstern E - Farsjön S"]), 5)` SE, p = `r signif(emm_site_df$p.value[emm_site_df$contrast == "Alstern E - Farsjön S"], 2)`).
+
+- Larvae from Gapern W were also larger than those from Farsjön S (difference = `r round(as.numeric(emm_site_df$estimate[emm_site_df$contrast == "Farsjön S - Gapern W"]), 5)` ± `r round(as.numeric(emm_site_df$SE[which(emm_site_df$contrast=="Farsjön S - Gapern W")]),5)` SE, p = `r signif(emm_site_df$p.value[which(emm_site_df$contrast=="Farsjön S - Gapern W")],2)`). 
+
+- No other site comparisons were significant.
+
+Treatment significantly affected larval size (F = `r round(temp["Treatment","F value"], 2)`, p < 0.001).
+
+- Post hoc Tukey tests showed that larvae were smaller at Low temperature than at Medium temperature (difference = `r round(emm_treat_df$estimate[1], 5)` ± `r emm_treat_df$SE[1]` SE, p `r format.pval(emm_treat_df$p.value[1], digits = 3)`) and High temperature (difference = `r emm_treat_df$estimate[2]` ± `r emm_treat_df$SE[2]` SE, p `r emm_treat_df$p.value[2]`).
+
+- Larval size did not differ between Medium and High temperatures (p = `r signif(emm_treat_df$p.value[3], 2)`).
+
+
+**NOTE**: Although temperature significantly affected larval size, variation among sites was approximately twice as large as variation among temperature treatments, indicating a stronger influence of site-specific conditions than experimental temperature, larvae in the Medium and High treatments were only about 1.2% larger than larvae in the Low treatment.
+
+### Meantemp2025* Treatment
+
+
+Change site to meantemp in the field 2025 to test if clutches from warmer sites grew larger/were better adapted at higher temperatures.
+
+```{r}
+#| label: testTemp
+#| message: false
+#| warning: false
+#| code-fold: true
+
+m <- lmer(SizeMean ~ meantempSite * Treatment + (1| COP_ID),
+          weights = Nlarv, # including or not does not alter results, but keep in because we do like to have more weights on clutches with higher precision
+          data = dat)
+#plot(m)
+#qqnorm(resid(m)); qqline(resid(m)) # look OK
+#car::Anova(m, type= 3) # NS
+
+m1 <- lmer(SizeMean ~ meantempSite + Treatment + (1| COP_ID), 
+           weights = Nlarv,
+           data = dat)
+# shapiro.test(resid(m1)) # int ns
+
+temp <- anova(m1) # Both meantempSite  And Treatment sign but since it is the interation we are interested in, leave it at this point
+
+```
+
+Interaction NS! 
+
+### Source pop plot
+
+
+```{r}
+#| label: fig-size2
+#| fig-cap: "Pulchellum larvae size (mm) by treatment and sourcre population, mean size of hatchlings from same clutch and day."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+p3data <- LarvSize  %>% 
+  group_by(COP_ID, Treatment, SITE) %>%
+  filter(Treatment =="High") %>%
+  summarise(SizeMean = mean(Length_mm),
+            Nlarv = n(), 
+            .groups = "drop")
+
+p3 <- p3data %>%
+  ggplot(aes(x = SITE, y = SizeMean, col = SITE)) +
+  geom_boxplot(outliers = FALSE) +
+    geom_point(
+    alpha = 0.3,
+    position = position_jitter(width = 0.1)
+  ) +
+  ylab("Mean larvae head with (mm)") +
+  xlab("") +
+  scale_colour_manual(values = my_cols) +
+  theme_bw()
+
+p3
+```
+### Temp treat plot
+
+```{r}
+#| label: fig-size3
+#| fig-cap: "Pulchellum larvae size (mm) by treatment  mean size of hatchlings."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+p3data <- LarvSize  %>% 
+  group_by(COP_ID, Treatment, SITE) %>%
+  summarise(SizeMean = mean(Length_mm),
+            Nlarv = n(), 
+            .groups = "drop")
+
+#dim(p3data) # 168
+
+p3c <- p3data %>%
+  ggplot(aes(x = Treatment, y = SizeMean, col = Treatment)) +
+  geom_boxplot(outliers = FALSE) +
+  geom_point(alpha = 0.3) +
+  ylab("Mean larvae head with (mm)") +
+  xlab("") +
+scale_colour_manual(
+  guide = "none",
+  breaks = c("Low", "Medium", "High"),
+  values = c(
+    Low = "#A6CEE3",
+    Medium = "#7B68EE",
+    High = "#D73027"
+  )
+) +
+  theme_bw() #+
+  #facet_wrap(~SITE)
+p3c
+
+```
+
+# Combine plots
+
+```{r}
+#| label: fig-combinedplot3
+#| fig-cap: "combined plot"
+#| echo: false
+#| message: false
+#| warning: false
+
+t <- (p2b  +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = "A",
+    hjust = -0.3,
+    vjust = 1.5,
+    size = 8,
+    fontface = "bold"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "none",
+    plot.margin = margin(20, 20, 20, 20)
+  ) +
+    p3 +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = "B",
+    hjust = -0.3,
+    vjust = 1.5,
+    size = 8,
+    fontface = "bold"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "none",
+    plot.margin = margin(20, 20, 20, 20)
+  ))
+
+t
+
+```

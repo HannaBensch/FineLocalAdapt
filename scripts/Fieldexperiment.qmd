@@ -1,0 +1,2066 @@
+---
+title: "Local adaptation spatial scale damselflies"
+author:
+  - name: Hanna M Bensch
+    orcid: 0000-0002-8449-9843
+    email: hanna.bensch@kau.se
+date: "`r format(Sys.time(), '%Y-%m-%d')`"
+toc: true
+output: 
+    html:
+      code-fold: true
+      toc: true
+      fig_caption: yes
+execute: 
+  echo: true
+---
+
+```{r}
+#| label: load-packages
+#| include: false
+
+library(tidyverse)
+library(kfigr)
+library(knitr)
+library(kableExtra)
+library(grateful)
+library(ggpubr)
+library(tidyverse)
+library(magick)
+library(patchwork)
+library(scales)
+library(broom)
+library(knitr)
+library(lme4)
+library(emmeans)
+library(gridExtra)
+library(grid)
+library(gtable)
+library(slider)
+library(broom.mixed)
+library(glmmTMB)
+library(lmtest)
+library(car)
+library(geosphere)
+
+```
+
+
+# Read in data
+
+```{r}
+#| label: load-data
+#| include: false
+
+load(file = "../data/LocalAdaptFineScaleData.RData")
+
+```
+
+## Tables
+
+```{r}
+#| label: tbl-1a
+#| tbl-cap: "Overview N mesocosms for each source and mesocosm site (Table S1 manuscript)."
+#| echo: false
+#| message: false
+#| warning: false
+
+mesocosms %>%
+  select(SITE, SOURCE_POP, LakeTransfer, SiteTransfer, LakeSiteCOMB) %>%
+  group_by(SITE, SOURCE_POP, LakeTransfer, SiteTransfer, LakeSiteCOMB) %>%
+  summarise( N = n()) %>%
+  arrange(SOURCE_POP, LakeTransfer, SiteTransfer, SITE, LakeSiteCOMB) %>%
+  relocate(SOURCE_POP, .before = "SITE") %>%
+  dplyr::rename("Source population" = SOURCE_POP, "Lake category" = LakeTransfer, "Site category" = SiteTransfer, "Mesocosm site" = SITE, "Treatment category" = LakeSiteCOMB) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) %>%
+  column_spec(6, bold = TRUE)
+
+```
+
+
+
+```{r}
+#| label: tbl-2
+#| tbl-cap: "Overview N mesocosms lake and site translocation type."
+#| echo: false
+#| message: false
+#| warning: false
+
+mesocosms %>%
+  select(LakeTransfer, SiteTransfer) %>%
+  group_by(SiteTransfer,LakeTransfer) %>%
+  summarise( "N" = n()) %>%
+  arrange(desc(SiteTransfer), desc(LakeTransfer)) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) %>%
+  column_spec(3, bold = TRUE)
+
+```
+
+
+# Survival at mesocosms
+
+
+### Histogram 
+```{r}
+#| label: fig-survhist
+#| fig-cap: "Histogram of N survivers per mesocosm with insert table (Supp figure)."
+#| echo: false
+#| message: false
+#| warning: false
+
+m <- mean(mesocosms$LARVAE)
+sdm <- sd(mesocosms$LARVAE)
+m0 <- mean(mesocosms$LARVAE[mesocosms$LARVAE > 0])
+sdm0 <- sd(mesocosms$LARVAE[mesocosms$LARVAE > 0])
+
+tab <- mesocosms %>%
+  select(LARVAE, MESOCOSM, LakeTransfer, SiteTransfer) %>%
+  mutate(
+    ANYSURV = if_else(LARVAE > 0, "Survivors", "No survivors")
+  ) %>%
+  group_by(LakeTransfer, SiteTransfer, ANYSURV) %>%
+  summarise(N = n(), .groups = "drop") %>%
+  pivot_wider(
+    names_from = ANYSURV,
+    values_from = N,
+    values_fill = 0
+  ) %>%
+  rename(Lake = LakeTransfer, Site = SiteTransfer)
+
+# convert kable → grob
+tab_grob <- tableGrob(tab)
+tab_grob <- tableGrob(tab, rows = NULL)   
+
+
+title_grob <- textGrob(
+  "N mesocosms",
+  gp = gpar(fontsize = 12, fontface = "bold")
+)
+
+tab_grob <- gtable_add_rows(
+  tab_grob,
+  heights = grobHeight(title_grob) + unit(2, "pt"), # spacing
+  pos = 0                                           # add at top
+)
+
+tab_grob <- gtable_add_grob(
+  tab_grob,
+  title_grob,
+  t = 1, l = 1, r = ncol(tab_grob)
+)
+
+
+p <- mesocosms %>%
+  ggplot(aes(x = LARVAE)) +
+  geom_histogram(binwidth = 1, color = "black", fill = "grey80") +
+  geom_vline(xintercept = m, linetype = "dotted", linewidth = 1, color = "red") +
+  geom_vline(xintercept = m0, linetype = "dashed", linewidth = 1, color = "blue") +
+  labs(
+    x = "Number of larvae",
+    y = "Frequency",
+    subtitle = "Red =  mean (all mesocosms), Blue = mean (excluding 10 mesocosms no survivors)"
+  ) +
+  theme_bw()
+
+final_plot <- p +
+  inset_element(
+    tab_grob,
+    left = 0.45,   # adjust these four numbers to move table
+    bottom = 0.45,
+    right = 0.90,
+    top = 0.80
+  )
+
+final_plot
+
+rm(sdm0, sdm, m0, sdm0)
+```
+
+
+**NOTE:** 
+
+- "Site transfer" - between sites - coded as *Home* or *Away*. 
+- "Lake transfer" - between lakes - coded as *Home* or *Away*.
+
+→ A mesocosm with eggs from the same source population as site thus has *Home* and *Home*.  
+→ A mesocosm with eggs from different source population from site but same lake thus has a combo of *Away* and *Home*.  
+→ A mesocosm with eggs from different lake has both *Away* and *Away*.
+
+
+### Boxplots
+
+
+```{r}
+#| label: fig-Figure3c
+#| fig-cap: "Survival of larvae in mesocosms col by mesocosm treatment."
+#| echo: false
+#| message: false
+#| warning: false
+
+p1 <- mesocosms %>%
+  ggplot(aes(x = LakeSiteCOMB, y = PercSurv )) +
+  geom_boxplot(outliers = FALSE) +
+    geom_jitter(aes(col = SOURCE_POP), alpha = 0.33) +
+  scale_colour_manual(values = my_cols) +
+    ylab("Larval survival") +
+  xlab("Mescocosm treatment") +
+    theme_bw() +
+  theme(legend.position = "top",
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+   labs(colour = "Source population") +
+  scale_y_continuous(limits = c(0, 0.4), labels = percent_format(accuracy = 1))
+p1
+
+```
+
+
+## Reaction norms plots
+
+
+```{r}
+#| label: fig-Surv4b
+#| echo: false
+#| fig-cap: "Mean survival with raw data for mesocosm sites (x-axis) from the three different Source populations (facets)."
+#| message: false
+#| warning: false
+
+p1c <- ggplot(mesocosms,
+       aes(x = SITE, y = PercSurv,
+           col = SOURCE_POP, shape = LakeSiteCOMB, linetype = SOURCE_POP)) +
+
+  # Raw mesocosm outcomes
+  geom_jitter(width = 0.15, height = 0,
+              alpha = 0.33, size = 2) +
+
+  # Summary (median is robust for skewed survival)
+  stat_summary(
+    aes(group = SOURCE_POP),
+    fun = mean,
+    geom = "point",
+    size = 3,
+    position = position_dodge(width = 0.4)
+  ) +
+  
+ stat_summary(
+    aes(group = SOURCE_POP),
+    fun = mean,
+    geom = "line",
+    linewidth = 0.6,
+    position = position_dodge(width = 0.4)
+  ) +
+
+  scale_y_continuous(
+    labels = scales::percent_format(accuracy = 1),
+    limits = c(0, 0.40)
+  ) +
+  
+  scale_colour_manual(values = my_cols) +
+  scale_linetype_manual(
+  values = c("solid", "dashed", "dotted")
+) +
+  ylab("Larval survival") +
+  xlab("Mesocosm site") +
+  labs(shape = "", col = "Source population", linetype = "Source population" ) +
+  theme_bw()
+p1c
+```
+
+
+
+## Models
+
+
+
+```{r}
+#| label: tbl-modSite
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Simple quasibinom Home-Away site transfer."
+
+# First just a simlpe SiteTransfer model, "home" is intercept.
+moddata <- mesocosms %>%
+  mutate(dead = 200 -LARVAE, .after = LARVAE)  %>%
+  rename(alive = LARVAE) %>%
+  mutate(SITE = as.factor(SITE),
+         SOURCE_POP = as.factor(SOURCE_POP))
+
+# change so that "Home" is intercept 
+moddata$SiteTransfer <- factor(
+  moddata$SiteTransfer,
+  levels = c("Home", "Away") )
+
+m1 <- glm(
+  cbind(alive, dead) ~ SiteTransfer,
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(m1) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kable()
+
+```
+
+
+```{r}
+#| label: tbl-mod
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Simple quasibinom Home-Away LakeTransfer."
+
+# change so that "Home" is intercept 
+moddata$LakeTransfer <- factor(
+  moddata$LakeTransfer,
+  levels = c("Home", "Away") )
+
+m2 <- glm(
+  cbind(alive, dead) ~ LakeTransfer,
+  data = moddata,
+  family = quasibinomial
+)
+
+#summary(m2)$dispersion # 18.40846 OK using qusibiom
+
+tidy(m2) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kable()
+
+```
+
+
+```{r}
+#| label: tbl-SiteTransLakeTrans
+#| echo: false
+#| message: false
+#| warning: false
+
+kable(as.data.frame(table(moddata$SiteTransfer, moddata$LakeTransfer)) %>% rename(Site = Var1, Lake = Var2), caption = "N mesocosms per site and lake combination.")
+
+```
+
+**NOTE:** Since there is **no** mesocosm that can be both *Home* and *Away* (@tbl-SiteTransLakeTrans). An interaction between the two does therefore not make sense: Create a new variable "Site+Lake", Home-Home (same mesocosm site as Source population) is the intercept.
+
+
+```{r}
+#| label: tbl-quasi
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effect of mesocosm treatment (LakeSiteCOMB) on larval survival (alive vs. dead). Model coefficients are reported on the log‑odds scal (due to the (quasi)binomial generalized linear model), with negative estimates indicating lower survival relative to the Home–Home treatment."
+
+# change so that "Home-Home" is intercept 
+moddata$LakeSiteCOMB <- factor(
+  moddata$LakeSiteCOMB,
+  levels = c("Home-Home", "Home-Away", "Away-Away") )
+
+m6 <- glm(
+  cbind(alive, dead) ~ LakeSiteCOMB,
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(m6) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+```{r}
+#| label: tbl-quasiAwaytest
+#| code-fold: true
+#| echo: true
+#| tbl-cap: Ttest difference home-away and away-away, change to home-away intercept."
+
+moddatat <- moddata
+moddatat$LakeSiteCOMB <- relevel(moddatat$LakeSiteCOMB, ref = "Home-Away")
+
+m6_relevel <- glm(
+  cbind(alive, dead) ~ LakeSiteCOMB,
+  data = moddatat,
+  family = quasibinomial
+)
+
+tidy(m6_relevel) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Away)",
+      "LakeSiteCOMBHome-Home" = "Home–Home",
+      "LakeSiteCOMBAway-Away" = "Away–Away"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+rm(m6_relevel, moddatat)
+
+```
+
+
+#### Source + site
+
+
+```{r}
+#| label: tbl-quasisource-site
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effect of Source + Site on larval survival (alive vs. dead). intercept is Alstern E"
+
+m6b <- glm(
+  cbind(alive, dead) ~ SOURCE_POP + SITE,
+  data = moddata,
+  family = quasibinomial
+)
+
+
+clean_terms <- function(x) {
+  x %>%
+    gsub("SOURCE_POP", "Source ", .) %>%
+    gsub("SITE", "Site ", .) %>%
+    gsub(":", " x ", .)
+}
+
+
+tidy(m6b) %>%
+  mutate(
+    term = clean_terms(term),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  arrange(term) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  select(Predictor, Estimate, SE, t, p) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE)
+
+```
+
+
+
+```{r}
+#| label: tbl-testeemeasns
+#| echo: false
+#| code-fold: true
+#| tbl-cap: "posthoc test source"
+#| include: false
+
+emm_source <- emmeans(m6b, ~ SOURCE_POP)
+pairs(emm_source, adjust = "tukey")
+
+```
+
+```{r}
+#| label: tbl-testeemeasns2
+#| echo: false
+#| include: false
+#| code-fold: true
+#| tbl-cap: "posthoc test sites"
+
+emm_source <- emmeans(m6b, ~ SITE)
+pairs(emm_source, adjust = "tukey")
+
+```
+
+
+#### Source * site
+
+```{r}
+#| label: tbl-quasisource-siteINT
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effect of Source*Site on larval survival (alive vs. dead)."
+
+m6c <- glm(
+  cbind(alive, dead) ~ SOURCE_POP * SITE,
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(m6c) %>%
+  mutate(
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+```{r}
+#| label: tbl-quasisource-siteINTtidy
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effect of Source*Site on larval survival (alive vs. dead) cleanded up."
+
+tidy(m6c) %>%
+  mutate(
+    type = ifelse(grepl(":", term), "Interaction", "Main effect"),
+    term = clean_terms(term),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  arrange(type) %>%
+  rename(
+    Type      = type,
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  select(Type, Predictor, Estimate, SE, t, p) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE)
+
+anova_res <- anova(m6b, m6c, test = "F")
+
+df1 <- anova_res$Df[2]
+df2 <- anova_res[["Resid. Df"]][2]
+Fval <- anova_res$F[2]
+pval <- anova_res[["Pr(>F)"]][2]
+
+```
+
+The interaction between SOURCE_POP and SITE was significant (F`r df1`,`r df2` = `r round(Fval, 2)`, p = `r signif(pval, 3)`).
+
+
+```{r}
+#| label: tbl-quasisource-siteINTanova
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Over all effects of site and source, quasibinomial generalized linear model testing the effect of Source*Site on larval survival (alive vs. dead) cleanded up"
+
+#drop1(m6c, test = "F") # interaction sign
+tab <- car::Anova(m6c, type = "III", test.statistic = "F") %>% broom::tidy() # type = "III", controlling for "everything"
+
+tab %>%
+    mutate(
+    type = ifelse(grepl(":", term), "Interaction", "Main effect"),
+    term = clean_terms(term),
+    F.values = round(F.values, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  filter(!is.na(df)) %>%
+  arrange(type) %>%
+  rename(
+    Type      = type,
+    Predictor = term,
+    F         = F.values,
+    p         = p.value
+  ) %>%
+  select(Type, Predictor, df, F, p) %>%
+  kable()
+
+```
+
+
+#### Date
+
+Check neffect of mesocosm date
+
+```{r}
+#| label: tbl-quasi3
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effect of mesocosm date (centrerd) on larval survival (alive vs. dead). Model coefficients are reported on the log‑odds scal (due to the (quasi)binomial generalized linear model)."
+
+#change date to numerical or factor
+moddata  <- moddata %>% mutate(DateNum = as.numeric(moddata$DATE),
+                   DateFac = factor(moddata$DATE))
+# center and scale
+moddata$Date_c <- scale(moddata$DateNum, center = TRUE, scale = FALSE)
+
+#str(moddata)
+mnull <- glm(
+  cbind(alive, dead) ~ 1,
+  data = moddata,
+  family = quasibinomial
+)
+
+m8 <- glm(
+  cbind(alive, dead) ~ Date_c,
+  data = moddata,
+  family = quasibinomial
+)
+
+an <- anova(mnull, m8, test = "F")
+p <- an$`Pr(>F)`[2]
+tidy(m8) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable()
+
+```
+
+**No** effect of mesocosm date ( p = `r round(p, 2)`), on its own.
+
+
+```{r}
+#| label: tbl-quasi3b
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effect of date and mesocosm treatment (LakeSiteCOMB) on larval survival (alive vs. dead). Model coefficients are reported on the log‑odds scal (due to the (quasi)binomial generalized linear model)."
+
+m8b <- glm(cbind(alive, dead) ~ LakeSiteCOMB + Date_c,
+    family = quasibinomial,
+    data = moddata)
+
+an <- anova(m8, m8b, test = "F")
+p <- an$`Pr(>F)`[2]
+
+tidy(m8b) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable()
+
+```
+
+And not after controlling for mesocosm treatment -exlude from model.
+
+#### N Copulas
+
+**Does N copulas in experimental clutch effect to the survival probability?**
+
+
+**First**: does N copulas in experimental clutch differ between the different treatments? - no (@tbl-NcopTr, @fig-NcopTr)!
+
+
+```{r}
+#| label: fig-NcopTr
+#| fig-cap: "Violin plot over N copulas per experimental clutch."
+#| echo: false
+#| message: false
+#| warning: false
+
+moddata %>% 
+  ggplot(aes(x=LakeSiteCOMB, y = NCop)) +
+  geom_violin() +
+  geom_point(position = position_jitter(seed = 1, width = 0.2, height = 0.1), , alpha = .7) +
+  xlab("") +
+  ylab("N copulas per experimental clutch") +
+  theme_bw()
+
+```
+
+
+```{r}
+#| label: tbl-NcopTr
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+
+mcop <- glm(
+  NCop ~ LakeSiteCOMB,
+  family = poisson,
+  data = moddata)
+deviance(mcop) / df.residual(mcop)
+tidy(mcop) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable(caption = "Summary table of the GLM model NCop ~ LakeSiteCOMB, poission.")
+#anova(mcop, test = "Chisq")
+
+```
+
+
+*Does N copulas per clutch affect survival then?*
+
+```{r}
+#| label: tbl-Ncop
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+
+m9 <- glm(
+  cbind(alive, dead) ~ NCop + LakeSiteCOMB,
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(m9) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable(caption = "Summary table of the GLM model cbind(alive, dead) ~ NCopula, family = quasibinomial")
+
+```
+
+Mean females/clutches per experimental clutch was `r round(mean(moddata$NCop), digits = 2)` (`r min(moddata$NCop)` to `r max(moddata$NCop)`). **No** effect of N copulas contributing to the experimental clutch (p > 0.05, @fig-NCop, @tbl-Ncop).
+
+
+#### Distance
+
+**Does geographical distance between mesocosm and source population explain survival?**
+
+
+```{r}
+#| label: tbl-distancemod
+#| echo: false
+#| message: false
+#| warning: false
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effects of mesocosm treatment (LakeSiteCOMB) and distance (centered) on survival (alive vs. dead)."
+#| code-fold: true
+
+# center
+moddata$distance_c <- scale(moddata$Distance, center = TRUE, scale = FALSE)
+
+m10 <- glm(
+  cbind(alive, dead) ~ LakeSiteCOMB + distance_c,
+  data = moddata,
+  family = quasibinomial
+)
+
+
+tidy(m10) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean distance)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "scale(Distance)" = "Distance source - mesocosm (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+#### Temperature
+
+```{r}
+#| label: tbl-temp1
+#| tbl-cap: "Mean temp (°C) per site during the period 2025-06-11 to 2025-07-21."
+#| echo: false
+#| message: false
+#| warning: false
+
+mesocosms %>%
+  select(SITE, meantempSite)  %>% unique() %>%
+  arrange(SITE) %>%
+    mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover"))
+
+```
+
+Farsjön sites highest mean temp. Does mesocosm temp help predict survival at mesocosms?
+
+
+```{r}
+#| label: tbl-tempquasi1
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effects of mesocosm treatment (LakeSiteCOMB) and site‑level mean temperature (centered around its mean) on survival (alive vs. dead)."
+
+# Make temp_c numeric (centered by its mean)
+center <- mean(moddata$meantempSite, na.rm = TRUE) 
+moddata <- moddata %>%
+  mutate(
+    LakeSiteCOMB = factor(LakeSiteCOMB),
+    temp_c = meantempSite - center  # plain numeric
+  )
+
+mtemp <- glm(
+  cbind(alive, dead) ~ LakeSiteCOMB + temp_c,
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(mtemp) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean temperature)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "temp_c" = "Site mean temperature °C (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+*How about mean temperature per mesocosm instead of avergae at site?*
+
+```{r}
+#| label: tbl-tempquasi2week2
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effects of mesocosm treatment (LakeSiteCOMB) and mean temperature 2 week mid of experiment on survival (alive vs. dead)."
+
+# center and scale
+moddata$temp_mean_2week_c <- as.numeric(
+  scale(moddata$temp_mean_2week, center = TRUE, scale = FALSE)
+)
+
+mtemp2 <- glm(
+  cbind(alive, dead) ~ LakeSiteCOMB + temp_mean_2week_c,
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(mtemp2) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean temperature)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "temp_mean_2week_c" = "Mescosm mean 2 week temperature °C (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+*But how about temp difference?* This should be the actually interesting: Does translocations to lower vs higher temp predict survival?
+
+
+#### TempDiff
+
+```{r}
+#| label: tbl-tempquasi3
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effects of temperature difference (meantempSite - meantempSiteSource; negative values reflect a decrease in mean temperature after translocation) source and site on survival (alive vs. dead)."
+
+mtempdiffSurv <- glm(
+  cbind(alive, dead) ~ Tempdiff,  #meantempSiteSource - meantempSite
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(mtempdiffSurv) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept",
+      "Tempdiff" = "Temperature °C difference source and site"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+```{r}
+#| label: fig-tempdiff2pred
+#| echo: true
+#| code-fold: true
+#| fig-cap: "Predicted survival from model without treatment."
+
+newdat <- data.frame(
+  Tempdiff = seq(
+    min(moddata$Tempdiff, na.rm = TRUE),
+    max(moddata$Tempdiff, na.rm = TRUE),
+    length.out = 200
+  )
+)
+
+pred <- predict(
+  mtempdiffSurv,
+  newdata = newdat,
+  type = "link",
+  se.fit = TRUE
+)
+
+newdat <- newdat %>%
+  mutate(
+    fit = plogis(pred$fit),
+    lwr = plogis(pred$fit - 1.96 * pred$se.fit),
+    upr = plogis(pred$fit + 1.96 * pred$se.fit)
+  )
+
+pSurvTemp <- ggplot(newdat, aes(x = Tempdiff, y = fit)) +
+  geom_ribbon(aes(ymin = lwr, ymax = upr),
+              fill = "grey70", alpha = 0.4) +
+  geom_line(linewidth = 1.2) +
+  geom_point(
+    data = moddata,
+    aes(x = Tempdiff, y = PercSurv),
+    alpha = 0.6
+  ) +
+  geom_vline(xintercept = 0,
+             linetype = "dashed", color = "grey40") +
+  scale_size_continuous(name = "Individuals",
+                        range = c(2, 6)) +
+  theme_bw() +
+  labs(
+    x = "Temperature difference (°C)"
+    ,
+    y = "Predicted survival probability"
+  )
+
+pSurvTemp 
+```
+
+
+```{r}
+#| label: tbl-tempquasiDiffQuad
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| include: false
+
+# just double checking there was no quadratic effect
+mtempQuad <- glm(
+  cbind(alive, dead) ~ LakeSiteCOMB + Tempdiff + I(Tempdiff^2),  #meantempSiteSource - meantempSite
+  data = moddata,
+  family = quasibinomial
+)
+
+m_linear <- glm(cbind(alive, dead) ~ LakeSiteCOMB + Tempdiff,
+                family = quasibinomial, data = moddata)
+
+m_quad <- glm(cbind(alive, dead) ~ LakeSiteCOMB + Tempdiff + I(Tempdiff^2),
+              family = quasibinomial, data = moddata)
+ 
+anova(m_linear, m_quad, test = "F")
+
+anova_res <- anova(m_linear, m_quad, test = "F")
+
+df1 <- anova_res$Df[1]
+df2 <- anova_res$Df[1]
+Fval <- anova_res$F[2]
+pval <- anova_res[["Pr(>F)"]][2]
+
+# The quadratic component was non-significant (F`r df1`,`r df2` = `r round(Fval, 2)`, p = `r signif(pval, 3)`) - skip it.
+```
+
+
+
+```{r}
+#| label: tbl-tempquasi3b
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Results of a quasibinomial generalized linear model testing the effects of mean site 2 week, temperature difference (meantempSite - meantempSiteSource; negative values reflect a decrease in mean temperature after translocation) source and site on survival (alive vs. dead)."
+
+mtempdiffSurvb <- glm(
+  cbind(alive, dead) ~ Tempdiff + temp_mean_2week_c,  #meantempSiteSource - meantempSite
+  data = moddata,
+  family = quasibinomial
+)
+
+tidy(mtempdiffSurvb) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept",
+      Tempdiff = "Temperature °C difference source and site", 
+      temp_mean_2week_c = "Site mean temperature °C (centered)", 
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+Note that: For Home-Home mesocosms, differences are all 0's! 
+
+# Larvae growth at mesocosms
+
+How about Larvae growth? We measured head width as proxy for larval growth/size after 28 days in the field.
+
+## Boxplots
+
+```{r}
+#| label: fig-LarvL
+#| echo: false
+#| fig-cap: "Larval size mesocosms Home/Away."
+#| message: false
+#| warning: false
+#| code-fold: true
+
+moddata2 <- moddata %>% 
+  filter(!is.na(meanL)) # filter to only those mesocosms where we have larval data
+
+p2a <- moddata2 %>%
+  ggplot(aes(x = LakeSiteCOMB, y = meanHWmm )) +
+  geom_boxplot(outliers = FALSE) +
+    geom_jitter(aes(col = SOURCE_POP), alpha = 0.33) +
+  scale_colour_manual(values = my_cols) +
+    ylab("Mean Larvae head width (mm)") +
+  xlab("") +
+    theme_bw() +
+  theme(legend.position = 'top',
+        axis.text.x = element_text(angle = 45, hjust = 1)) +
+   labs(colour = "Source population") 
+p2a
+
+```
+
+```{r}
+#| label: fig-LarvL2
+#| echo: false
+#| fig-cap: "Larval size mesocosms Source populations and mesocosm sites."
+#| message: false
+#| warning: false
+
+(moddata2 %>%
+  ggplot(aes(x = SOURCE_POP, y = meanHWmm )) +
+  geom_boxplot(outliers = FALSE) +
+    geom_jitter() +
+    scale_colour_manual(values = my_cols) +
+    ylab("Mean Larvae head width (mm)") +
+    xlab("Source population") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    moddata2 %>%
+  ggplot(aes(x = SITE, y = meanHWmm )) +
+  geom_boxplot(outliers = FALSE) +
+    geom_jitter() +
+     ylab("Mean Larvae head width (mm)") +
+    xlab("Mescosm site") + 
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) 
+  )
+
+```
+
+
+## Reaction norms plots
+
+```{r}
+#| label: fig-Larvc
+#| echo: false
+#| fig-cap: "Mean for mesocosm sites (x-axis) from the three different Source populations (facets)."
+#| message: false
+#| warning: false
+
+p2c <- ggplot(moddata2,
+       aes(x = SITE, y = meanHWmm,
+           col = SOURCE_POP, shape = LakeSiteCOMB, linetype = SOURCE_POP)) +
+
+  # Raw mesocosm outcomes
+  geom_jitter(width = 0.15, height = 0,
+              alpha = 0.33, size = 2) +
+
+  # Summary (median is robust for skewed survival)
+  stat_summary(
+    aes(group = SOURCE_POP),
+    fun = mean,
+    geom = "point",
+    size = 3,
+    position = position_dodge(width = 0.4)
+  ) +
+  
+ stat_summary(
+    aes(group = SOURCE_POP),
+    fun = mean,
+    geom = "line",
+    linewidth = 0.6,
+    position = position_dodge(width = 0.4)
+  ) +
+  
+  scale_colour_manual(values = my_cols) +
+scale_linetype_manual(
+  values = c("solid", "dashed", "dotted")
+) +
+  ylab("Mean larvae head width (mm)") +
+  xlab("Mesocosm site") +
+  labs(shape = "Mesocosm type", col = "Source population", linetype = "Source population" ) +
+  theme_bw()
+p2c
+
+```
+
+
+
+
+## Models
+
+##### Source + site
+
+```{r}
+#| label: tbl-LarvL
+#| echo: true
+#| tbl-cap: "Simple lm log (larvaea HW) ~ LakeSiteCOMB."
+#| code-fold: true
+
+m11 <- lm(
+  log(meanHWmm) ~ LakeSiteCOMB,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+#par(mfrow = c(2,2)); plot(m11); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+
+#anova(m11)
+#emmeans(m11, ~ LakeSiteCOMB, type = "response")  # back-transformed means/CIs
+
+tidy(m11) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable()
+
+```
+
+
+```{r}
+#| label: tbl-LarvADD
+#| echo: true
+#| tbl-cap: "Simple lm log (larvaea HW) ~ SOURCE_POP + SITE."
+#| code-fold: true
+
+m11b <- lm(
+  log(meanHWmm) ~ SOURCE_POP + SITE,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+#par(mfrow = c(2,2)); plot(m11b); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+
+tidy(m11b) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable()
+
+```
+
+
+
+
+```{r}
+#| label: tbl-testeemeasns3growth
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "posthoc test source"
+#| include: false
+
+emm_source <- emmeans(m11b, ~ SOURCE_POP)
+pairs(emm_source, adjust = "tukey")
+
+```
+
+```{r}
+#| label: tbl-testeemeasns2growth
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "posthoc test sites"
+#| include: false
+
+emm_source <- emmeans(m11b, ~ SITE)
+pairs(emm_source, adjust = "tukey")
+
+```
+
+#### Source * site
+
+
+```{r}
+#| label: tbl-LarvLINT
+#| echo: true
+#| tbl-cap: "Simple lm log (larvaea HW) ~ SOURCE_POP*SITE."
+#| code-fold: true
+
+m11c <- lm(
+  log(meanHWmm) ~ SOURCE_POP * SITE,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+#par(mfrow = c(2,2)); plot(m11c); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+
+tidy(m11c) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+        kable()
+
+tidy(m11c) %>%
+  mutate(
+    type = ifelse(grepl(":", term), "Interaction", "Main effect"),
+    term = clean_terms(term),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  arrange(type) %>%
+  rename(
+    Type      = type,
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  arrange(desc(Type), Predictor) %>%
+  select(Type, Predictor, Estimate, SE, t, p) %>%
+  kable() %>%
+  kable_styling(full_width = FALSE)
+
+anova_res <- anova(m11b, m11c)
+
+df1 <- anova_res$Df[2]
+df2 <- anova_res$Res.Df[2]
+Fval <- anova_res$F[2]
+pval <- anova_res[["Pr(>F)"]][2]
+
+```
+
+
+The interaction between SOURCE_POP and SITE was not significant (F`r df1`,`r df2` = `r round(Fval, 3)`, p = `r signif(pval, 3)`).
+
+
+```{r}
+#| label: tbl-maineffectsGrowth
+#| echo: false
+#| message: false
+#| warning: false
+#| code-fold: true
+#| tbl-cap: "Over all effects of site and source Source + Site on larval growth cleanded up."
+
+#drop1(m11c, test = "F") # interaction  not sign - skip it
+library(car)
+
+tab <- Anova(m11b, type = "II", test.statistic = "F") %>% broom::tidy()
+
+tab %>%
+    mutate(
+    type = ifelse(grepl(":", term), "Interaction", "Main effect"),
+    term = clean_terms(term),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  filter(!is.na(df)) %>%
+  arrange(type) %>%
+  rename(
+    Type      = type,
+    Predictor = term,
+    F         = statistic,
+    p         = p.value
+  ) %>%
+  select(Type, Predictor, df, F, p) %>%
+  kable()
+
+# how much variance due to site vs source
+tab <- Anova(m11b, type = "II")
+SS_source <- tab["SOURCE_POP", "Sum Sq"]
+SS_site   <- tab["SITE", "Sum Sq"]
+SS_total  <- sum(tab[,"Sum Sq"])
+
+prop_source <- SS_source / SS_total
+prop_site   <- SS_site / SS_total
+prop_source 
+prop_site
+
+```
+
+#### N copulas
+
+```{r}
+#| label: tbl-LarvLNCop
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Effects of mesocosm treatment and Ncop on larval growth."
+
+m11a <- lm(
+  log(meanHWmm) ~ LakeSiteCOMB + NCop,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+#par(mfrow = c(2,2)); plot(m11b); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+#anova(m11b)
+#AIC(m11, m11b) # m11b better
+
+#summary(m11b)
+
+tidy(m11a) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean date)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "NCop" = "Number of clutches"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+        kable()
+```
+
+
+#### Distance
+
+**Does geographical distance between mesocosm and Source population matter?**
+
+Add distance to the model.
+
+```{r}
+#| label: tbl-DistanceL
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of mesocosm treatment (LakeSiteCOMB) and distance (centered) on larval growth."
+
+# center distance
+moddata2$distance_c <- scale(moddata2$Distance, center = TRUE, scale = FALSE)
+
+m11d <- lm(
+  log(meanHWmm) ~ LakeSiteCOMB + distance_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+tidy(m11d) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean distance)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "distance_c" = "Distance source - mesocosm (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+```
+
+```{r}
+#| label: tbl-DistanceL2
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of distance (centered) on larval growth."
+
+# check distance by itself
+m11e <- glm(
+  log(meanHWmm)  ~ distance_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+tidy(m11e) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "distance_c" = "Distance source - mesocosm (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+#### Date
+
+```{r}
+#| label: tbl-LarvLB
+#| code-fold: true
+#| echo: true
+#| tbl-cap: "Effects of mesocosm treatment and mesocosm date on larval growth."
+
+# center and scale
+moddata2$Date_c <- as.numeric(scale(moddata2$DateNum, center = TRUE, scale = FALSE))
+
+m11 <- lm(
+  log(meanHWmm) ~ Date_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+m11b <- lm(
+  log(meanHWmm) ~ LakeSiteCOMB + Date_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+#par(mfrow = c(2,2)); plot(m11b); par(mfrow = c(1,1)) 
+#anova(m11b)
+#AIC(m11, m11b) # no big difference
+
+tidy(m11b) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean date)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "Date_c" = "Mesocom start date (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+        kable()
+
+```
+
+
+#### Temperature
+
+
+```{r}
+#| label: tbl-LarvLTemp1
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of mesocosm treatment (LakeSiteCOMB) and site‑level mean temperature (centered around its mean) on larval growth log(head width)."
+
+# center and scale
+moddata2$meantempSite_c <- as.numeric(
+  scale(moddata2$meantempSite, center = TRUE, scale = FALSE)
+)
+
+m12 <- lm(
+  log(meanHWmm) ~ LakeSiteCOMB + meantempSite_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+
+tidy(m12) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean temperature)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "meantempSite_c" = "Site mean temperature °C (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+
+```{r}
+#| label: tbl-LarvLTemp2
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of mesocosm treatment (LakeSiteCOMB) and mesocom‑level mean temperature (centered around its mean) on larval growth log(head width)."
+
+# center and scale
+moddata2$temp_mean_2week_c <- as.numeric(
+  scale(moddata2$temp_mean_2week, center = TRUE, scale = FALSE)
+)
+
+m12b <- lm(
+  log(meanHWmm) ~ LakeSiteCOMB + temp_mean_2week_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+
+tidy(m12b) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean temperature)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "temp_mean_2week_c" = "Mesocosm 2 week mean temperature °C (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+#par(mfrow = c(2,2)); plot(m12b); par(mfrow = c(1,1)) 
+```
+
+
+### Temp difference source & site  
+
+
+```{r}
+#| label: tbl-GrowtModTdiff
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of difference temperature °C source and site."
+
+mGrowthc <- lm(
+  log(meanHWmm) ~ Tempdiff,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+tidy(mGrowthc) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept",
+      "Tempdiff" = "Difference temperature °C source and site"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+#par(mfrow = c(2,2)); plot(mGrowthc); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+```
+
+
+
+```{r}
+#| label: fig-tempdiffGrpred
+#| echo: true
+#| code-fold: true
+#| fig-cap: "Predicted larval growth linear model testing the effects of difference temperature °C source and site."
+
+newdat <- data.frame(
+  Tempdiff = seq(
+    from = min(moddata2$Tempdiff, na.rm = TRUE),
+    to   = max(moddata2$Tempdiff, na.rm = TRUE),
+    length.out = 100
+  )
+)
+
+pred <- predict(
+  mGrowthc,
+  newdata = newdat,
+  se.fit = TRUE
+)
+
+newdat <- newdat %>%
+  mutate(
+    fit_log   = pred$fit,
+    se_log    = pred$se.fit,
+    lower_log = fit_log - 1.96 * se_log,
+    upper_log = fit_log + 1.96 * se_log
+  )
+
+# Back‑transform to millimetres (important!)
+newdat <- newdat %>%
+  mutate(
+    fit_mm   = exp(fit_log),
+    lower_mm = exp(lower_log),
+    upper_mm = exp(upper_log)
+  )
+
+pGrowthTemp <-  ggplot(newdat, aes(x = Tempdiff, y = fit_mm)) +
+  geom_ribbon(
+    aes(ymin = lower_mm, ymax = upper_mm),
+    alpha = 0.2
+  ) +
+  geom_line(
+    linewidth = 1
+  ) +
+  geom_point(
+    data = moddata2, # adding the raw data points
+    aes(x = Tempdiff, y = meanHWmm),
+    alpha = 0.5,
+    inherit.aes = FALSE
+  ) +
+  geom_vline(xintercept = 0,
+             linetype = "dashed", color = "grey40") +
+  labs(
+    x = "Temperature difference (°C)",
+    y = "Predicted larval head width (mm)"
+  ) +
+  theme_bw()
+pGrowthTemp
+
+```
+
+
+```{r}
+#| label: tbl-LarvLTempc
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of difference temperature °C source and site adding mesocosm treatment as a covariate."
+
+m12c <- lm(
+  log(meanHWmm) ~  LakeSiteCOMB + Tempdiff,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+
+tidy(m12c) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean tempdiff)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "Tempdiff" = "Difference temperature °C source and site"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+#par(mfrow = c(2,2)); plot(m12c); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+
+```
+
+
+
+```{r}
+#| label: tbl-quadTempGr
+#| echo: true
+#| include: false
+#| code-fold: true
+
+m_linear <- lm( log(meanHWmm) ~  LakeSiteCOMB + Tempdiff,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+m_quad <- lm( log(meanHWmm) ~  LakeSiteCOMB + Tempdiff + I(Tempdiff^2),
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+anova(m_linear, m_quad, test = "F")
+
+summary(m_quad)
+
+# plot
+newdat <- expand.grid(
+  Tempdiff = seq(min(moddata2$Tempdiff),
+                 max(moddata2$Tempdiff),
+                 length.out = 100),
+  LakeSiteCOMB = levels(moddata2$LakeSiteCOMB)
+)
+
+newdat$pred <- predict(m_quad, newdata = newdat)
+
+ggplot(moddata2,
+       aes(x = Tempdiff, y = log(meanHWmm))) +
+  geom_point() +
+  geom_line(data = newdat, aes(y = pred, colour = LakeSiteCOMB)) +
+  theme_minimal()
+
+anova_res <- anova(m_linear, m_quad, test = "F")
+
+df1 <- anova_res$Res.Df[1]
+df2 <- anova_res$Res.Df[1]
+Fval <- anova_res$F[2]
+pval <- anova_res[["Pr(>F)"]][2]
+
+```
+
+The quadratic component was significant (F`r df1`,`r df2` = `r round(Fval, 2)`, p = `r signif(pval, 3)`). ## here need to chat with Stephen
+
+
+#### Survival
+
+Are growth and survival associated with each other?
+
+```{r}
+#| label: tbl-LarvLSurv
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of n survivers on larval growth log(head width)."
+
+moddata2$alive_c <- as.numeric(
+  scale(moddata2$alive, center = TRUE, scale = FALSE)
+)
+
+m12 <- lm(
+  log(meanHWmm) ~  alive_c,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+tidy(m12) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept",
+      "alive_c" = "N survivors (centered)"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+#par(mfrow = c(2,2)); plot(m12); par(mfrow = c(1,1))  # not great - need to account fot heteroscedasticity?
+#library(lmtest)
+#coeftest(m12, vcov = vcovHC(m12, type = "HC3")) # possibly better option
+ 
+```
+
+
+```{r}
+#| label: tbl-LarvLSurv2
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model testing the effects of n survivers (centered) and mesocosm treatment on larval growth log(head width)."
+
+m12b <- lm(
+  log(meanHWmm) ~ alive_c + LakeSiteCOMB,
+  weights = Nlarv, # N ind measured
+  data = moddata2)
+
+tidy(m12b) %>%
+  mutate(
+    term = dplyr::recode(term,
+      "(Intercept)" = "Intercept (Home–Home, mean N survivors)",
+      "LakeSiteCOMBHome-Away" = "Home–Away",
+      "LakeSiteCOMBAway-Away" = "Away–Away",
+      "alive_c" = "N survivors"
+    ),
+    estimate  = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  rename(
+    Predictor = term,
+    Estimate  = estimate,
+    SE        = std.error,
+    t         = statistic,
+    p         = p.value
+  ) %>%
+  kable()
+
+```
+
+
+```{r}
+#| label: tbl-LarvLSurv3
+#| echo: true
+#| code-fold: true
+#| tbl-cap: "Results of a linear model **with HC3 robust standard error** testing the effects of n survivers (centered) and mesocosm treatment on larval growth log(head width)."
+
+#par(mfrow = c(2,2)); plot(m12b); par(mfrow = c(1,1))  # base plots QQ plot not great but not terrible either
+#coeftest(m12b, vcov = vcovHC(m12, type = "HC3")) # possibly better option?
+
+robust_tab <- coeftest(
+  m12b,
+  vcov = vcovHC(m12b, type = "HC3")
+)
+
+as.data.frame(as.matrix(unclass(robust_tab))) %>%
+  rownames_to_column("term") %>%
+  rename(
+    estimate  = Estimate,
+    std.error = `Std. Error`,
+    statistic = `t value`,
+    p.value   = `Pr(>|t|)`
+  ) %>%
+  mutate(
+    term = dplyr::recode(
+      term,
+      "(Intercept)"            = "Intercept",
+      "alive_c"                = "N survivors (centered)",
+      "LakeSiteCOMBHome-Away"  = "Home–Away",
+      "LakeSiteCOMBAway-Away"  = "Away–Away"
+    ),
+    estimate  = round(estimate, 4),
+    std.error = round(std.error, 4),
+    statistic = round(statistic, 2),
+    p.value   = ifelse(
+      p.value < 0.001, "<0.001",
+      formatC(p.value, digits = 3, format = "f")
+    )
+  )  %>%
+  kable()
+
+```
+
+
+
+# Combine plots
+
+## Mesocosm surv and growth
+
+```{r}
+#| label: combinedplot3
+#| echo: false
+#| message: false
+#| warning: false
+#| include: false
+
+# top plot: remove x title + tick labels + ticks
+p1b_top <- p1 +
+  #ylim(0, 0.4) +
+  theme(
+    axis.title.x = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    plot.margin  = margin(5.5, 5.5, 0, 5.5) 
+  )
+
+# bottom plot: keep x label (set it here)
+p2b_bottom <- p2c +
+  labs(x = "Mesocosm site", y = "Larval size (mm)") + 
+  theme(strip.background = element_blank(),
+    strip.text = element_blank(),
+    plot.margin = margin(0, 5.5, 5.5, 5.50))
+
+
+# combine with a single legend on top
+p1b_top_tag <- p1b_top +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = "A",
+    hjust = -0.3, vjust = 1.2,
+    size = 8, fontface = "bold"
+  )
+
+p2b_bottom_tag <- p2b_bottom +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = "B",
+    hjust = -0.3, vjust = 1.2,
+    size = 8, fontface = "bold"
+  )
+
+```
+
+
+```{r}
+#| label: fig-combinedplot3b
+#| fig-cap: "combined boxplot and reaction norms plots-plot boxplots"
+#| echo: false
+#| message: false
+#| warning: false
+
+t <-   (
+  (p1b_top_tag + xlab("") +
+     theme(
+       legend.position = "none",
+       axis.title.x = element_blank(),
+       axis.text.x  = element_blank(),
+       axis.ticks.x = element_blank(),
+       plot.margin  = margin(5.5, 5.5, 0, 5.5)
+     ) +
+      guides(colour = "none") ) +
+  (p1c + xlab("") +
+     annotate("text", x = -Inf, y = Inf, label = "B",
+              hjust = -0.3, vjust = 1.2,
+              size = 8, fontface = "bold") +
+     theme(
+       axis.title = element_blank(),
+       axis.text  = element_blank(),
+       axis.ticks = element_blank(),
+       plot.margin  = margin(5.5, 5.5, 0, 5.5) 
+     ) +
+           guides(colour = "none", shape = "none", linetype = "none")
+  ) +
+  plot_layout(widths = c(1, 3))   # ✅ applies ONLY to top row
+) /
+(
+  (p2a + ylab("Larval size (mm)") + xlab("Treatment") +
+     annotate("text", x = -Inf, y = Inf, label = "C",
+              hjust = -0.3, vjust = 1.2,
+              size = 8, fontface = "bold") +
+      guides(colour = "none")
+  ) +
+  (p2c + ylab("Larval size (mm)") + xlab("Mesocosm site") +
+     annotate("text", x = -Inf, y = Inf, label = "D",
+              hjust = -0.3, vjust = 1.2,
+              size = 8, fontface = "bold") +
+     theme(axis.text.x = element_text(angle = 45, hjust = 1),
+       axis.title.y = element_blank(),
+       axis.text.y  = element_blank(),
+       axis.ticks.y = element_blank(),
+       plot.margin  = margin(5.5, 5.5, 0, 5.5)
+     )
+  ) +
+    plot_layout(widths = c(1, 3)) 
+
+) +
+plot_layout(guides = "collect") &
+theme(legend.position = "right")
+
+t
+
+```
+
+## Tempdiff 
+
+```{r}
+#| label: fig-combinedplotBOX
+#| fig-cap: "combined-plot"
+#| echo: false
+#| message: false
+#| warning: false
+
+p1_tag <- pSurvTemp +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = "A",
+    hjust = -0.3, vjust = 1.2,
+    size = 8, fontface = "bold"
+  )
+
+p2_tag <- pGrowthTemp +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = "B",
+    hjust = -0.3, vjust = 1.2,
+    size = 8, fontface = "bold"
+  )
+
+Pcomb <- (p1_tag + p2_tag )
+Pcomb
+
+```
